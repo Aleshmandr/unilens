@@ -470,7 +470,9 @@ public sealed class DiagnosticsServiceTests : IDisposable
         Assert.Equal("No project named 'Gameplay'. Loaded projects: Assembly-CSharp, Game.Logic", result);
     }
 
-    private static DiagnosticsRequest Dependents(string file) => new() { Files = [file], IncludeDependents = true };
+    // A slow CI runner (macOS on Intel) can spend more than the default 5 s on the first dependents check; the tests
+    // that are about the budget set their own.
+    private static DiagnosticsRequest Dependents(string file) => new() { Files = [file], IncludeDependents = true, TimeBudget = TimeSpan.FromMinutes(2) };
 
     private async Task<(ProjectSession Session, DiagnosticsService Service)> LoadAsync()
     {
