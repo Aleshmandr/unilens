@@ -1,7 +1,8 @@
 #!/bin/sh
 # Tests the plugin launcher, plugin/bin/unilens, against fake release builds served from 127.0.0.1: the MCP path and its
-# time budget, the hook, failed downloads and the cooldown, the stand-in server, concurrent starts, the lock, upgrades,
-# fallback and cleanup, the lookup order, the data folder, platforms, and `unilens launcher`.
+# time budget, the hook, failed downloads and the cooldown, release URLs, the stand-in server, concurrent starts, the
+# lock and its takeover, a detached worker, upgrades, fallback and cleanup, the lookup order, the data folder,
+# platforms, and `unilens launcher`.
 #
 #   scripts/test-launcher.sh [SHELL]      the shell that runs the launcher: SHELL, else $SHELL_UNDER_TEST, else /bin/sh
 #
@@ -54,11 +55,16 @@ host_rid() {
         Darwin) host_os=osx ;;
         Linux)
             host_os=linux
-            for loader in /lib/ld-musl-*; do
-                if [ -e "$loader" ]; then
-                    host_os=linux-musl
-                fi
-            done
+            if ! getconf GNU_LIBC_VERSION > /dev/null 2>&1; then
+                case $(ldd --version 2>&1) in
+                    *musl*) host_os=linux-musl ;;
+                esac
+                for loader in /lib/ld-musl-*; do
+                    if [ -e "$loader" ]; then
+                        host_os=linux-musl
+                    fi
+                done
+            fi
             ;;
         *)
             echo "test-launcher.sh: no release platform for $(uname -s)" >&2
@@ -219,6 +225,53 @@ for raw in open(sys.argv[1], "rb").read().decode("utf-8").splitlines():
         print("invalid " + raw)
 EOF
 
+cat > "$T/py/server.py" << 'EOF'
+# server.py PORT FOLDER: serves FOLDER on 127.0.0.1:PORT as python3 -m http.server does, and answers
+# /redirect-http/PATH with a redirect to plain http://127.0.0.1:PORT/PATH.
+import functools, http.server, sys
+
+port, folder = int(sys.argv[1]), sys.argv[2]
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.startswith("/redirect-http/"):
+            self.send_response(302)
+            self.send_header("Location", "http://127.0.0.1:%d/%s" % (port, self.path[len("/redirect-http/"):]))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        super().do_GET()
+
+http.server.ThreadingHTTPServer(("127.0.0.1", port), functools.partial(Handler, directory=folder)).serve_forever()
+EOF
+
+cat > "$T/py/group.py" << 'EOF'
+# group.py COMMAND...: runs COMMAND as the leader of a process group and stops it after 3 seconds the way Claude
+# Code's Bash tool stops a command: SIGTERM, then SIGKILL, to the process group and to every process below COMMAND.
+import os, signal, subprocess, sys, time
+
+child = subprocess.Popen(sys.argv[1:], preexec_fn=os.setpgrp)
+time.sleep(3)
+parents = {}
+for row in subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], capture_output=True, text=True).stdout.split("\n"):
+    if row.split():
+        pid, ppid = map(int, row.split())
+        parents.setdefault(ppid, []).append(pid)
+below, queue = [], [child.pid]
+while queue:
+    for pid in parents.get(queue.pop(), []):
+        below.append(pid)
+        queue.append(pid)
+for sig in (signal.SIGTERM, signal.SIGKILL):
+    for kill in [lambda: os.killpg(child.pid, sig)] + [lambda pid=pid: os.kill(pid, sig) for pid in below]:
+        try:
+            kill()
+        except OSError:
+            pass
+    time.sleep(1)
+child.wait()
+EOF
+
 archive() {
     # archive SUBFOLDER VERSION KIND [FILLER_BYTES]
     mkdir -p "$T/www/$1/v$2"
@@ -300,6 +353,17 @@ shim_uname darwin-arm64 Darwin arm64
 shim_uname linux-x64 Linux x86_64
 shim_uname linux-arm64 Linux aarch64
 shim_uname linux-arm32 Linux armv7l
+
+shim_tool() {
+    # shim_tool NAME TOOL EXIT OUTPUT: a TOOL that prints OUTPUT and exits with EXIT.
+    mkdir -p "$T/shim/$1"
+    printf '#!/bin/sh\necho "%s"\nexit %s\n' "$4" "$3" > "$T/shim/$1/$2"
+    chmod 755 "$T/shim/$1/$2"
+}
+# glibc's getconf knows GNU_LIBC_VERSION, musl's does not; musl's ldd names musl.
+shim_tool glibc getconf 0 'glibc 2.39'
+shim_tool no-glibc getconf 1 'getconf: GNU_LIBC_VERSION: unknown variable'
+shim_tool musl-ldd ldd 1 'musl libc (x86_64)'
 mkdir -p "$T/shim/ps-fails"
 printf '#!/bin/sh\nexit 1\n' > "$T/shim/ps-fails/ps"
 chmod 755 "$T/shim/ps-fails/ps"
@@ -310,7 +374,7 @@ free_port() {
 
 port=$(free_port)
 closed_port=$(free_port)
-"$python" -I -u -m http.server "$port" --bind 127.0.0.1 --directory "$T/www" > "$T/server.log" 2>&1 &
+"$python" -I -u "$T/py/server.py" "$port" "$T/www" > "$T/server.log" 2>&1 &
 background="$background $!"
 served=
 tries=0
@@ -356,6 +420,7 @@ begin() {
     mcp_timeout=25000
     bin=
     extra=
+    wrap=
     log_mark=$(wc -l < "$T/server.log" | tr -d ' ')
 }
 
@@ -378,10 +443,11 @@ end() {
     fi
 }
 
-# The launcher in the case's environment. extra holds NAME=VALUE words, split on purpose.
+# The launcher in the case's environment. extra holds NAME=VALUE words and wrap a command that runs the launcher,
+# both split on purpose.
 # shellcheck disable=SC2086
 L() {
-    env -i HOME="$home" PATH="$lpath" TMPDIR="$c/tmp" UNILENS_HOME="$c/state" CLAUDE_PROJECT_DIR="$c/empty" \
+    $wrap env -i HOME="$home" PATH="$lpath" TMPDIR="$c/tmp" UNILENS_HOME="$c/state" CLAUDE_PROJECT_DIR="$c/empty" \
         ${data:+"CLAUDE_PLUGIN_DATA=$data"} ${url:+"UNILENS_RELEASE_URL=$url"} \
         ${mcp_timeout:+"MCP_TIMEOUT=$mcp_timeout"} ${bin:+"UNILENS_BIN=$bin"} $extra \
         "$shell" "$plugin/bin/unilens" "$@"
@@ -635,6 +701,39 @@ data="$c/data two"
 url=$server/star
 run L version > "$c/star.out" 2> "$c/star.err"
 check '*name lines with upper-case hex install' is "$(cat "$c/star.out")" 0.1.0
+mkdir -p "$c/www with space"
+cp -R "$T/www/v0.1.0" "$c/www with space/"
+data="$c/data three"
+url="file://$c/www with space"
+run L version > "$c/space.out" 2> "$c/space.err"
+check 'a file:// folder with a space in its path installs' is "$(cat "$c/space.out")" 0.1.0
+data="$c/data four"
+url='https://[zz'
+run L version > "$c/invalid.out" 2> "$c/invalid.err"
+check 'an invalid URL says so' has "$c/invalid.err" ' ago: the release URL is not a valid URL'
+end
+
+begin 'release URL: a redirect to anything but https:// is refused'
+url=$server/redirect-http
+run L version > "$c/version.out" 2> "$c/version.err"
+check 'exit 127' is "$status" 127
+check 'says so' has "$c/version.err" "127.0.0.1:$port redirected the download to an address that is not https://"
+check 'the redirect is not followed' is "$(gets /v0.1.0/SHA256SUMS)" 0
+check 'no lock, temporary folder or build' clean_failure
+end
+
+begin 'release URL: a user name and password in it reach no message'
+url="https://deploy:s3cr3t@127.0.0.1:$closed_port/unilens"
+run L version > "$c/version.out" 2> "$c/version.err"
+check 'says why without them' has "$c/version.err" "could not connect to 127.0.0.1:$closed_port"
+check 'not on stderr' lacks "$c/version.err" s3cr3t
+check 'not in last-failure' lacks "$data/last-failure" s3cr3t
+run L launcher > "$c/launcher.out" 2>&1
+check 'launcher shows the URL without them' has "$c/launcher.out" \
+    "release: https://127.0.0.1:$closed_port/unilens/v0.1.0/$asset"
+check 'nor anywhere else in launcher' lacks "$c/launcher.out" s3cr3t
+mcp standin "$init" "$call"
+check 'nor in the stand-in' lacks "$c/standin.out" s3cr3t
 end
 
 # --- A slow download and the stand-in (test plan 5) ------------------------------------------------------------------
@@ -644,6 +743,8 @@ printf 'limit-rate = 100k\n' > "$home/.curlrc"
 url=$server/slow
 mcp_timeout=
 started=$(now)
+# The feeder waits for the stand-in's first answer in slow.out before it sends the last call.
+# shellcheck disable=SC2094
 {
     printf '%s\n' "$init" "$initialized" "$list" "$call" "$ping" "$other"
     wait_for 30 test -s "$c/slow.out" || true
@@ -656,7 +757,7 @@ answered=$(($(cat "$c/answered") - started))
 check 'answers after the default 8 s budget' within "$answered" 7 11
 check 'serves as the stand-in' has "$c/slow.sum" 'server unilens 0.1.0'
 check 'the instructions say it is downloading' has "$c/slow.sum" \
-    "is downloading its build (version 0.1.0 for $label, about 40 MB, once per version)"
+    "is downloading its build (version 0.1.0 for $label, about 40 MB) and has no code tools"
 check 'tools/list has workspace_status' has "$c/slow.sum" 'tools workspace_status(read-only)'
 check 'workspace_status reports the progress' has "$c/slow.sum" 'text 3 Unilens 0.1.0 is still downloading ('
 check 'ping' has "$c/slow.sum" 'result "four" {}'
@@ -679,6 +780,21 @@ check 'one answer per request' is "$(wc -l < "$c/weird.sum" | tr -d ' ')" 5
 check 'the problem is in the instructions' has "$c/weird.sum" 'UNILENS_BIN is /no/such "quoted" back\slash tab\nnext line'
 check 'and in workspace_status' has "$c/weird.sum" 'text 3 Unilens is not available in this session: UNILENS_BIN is'
 check 'a string id is echoed' has "$c/weird.sum" 'result "four" {}'
+end
+
+begin 'stand-in: answers with the id of the request, also an escaped or negative one, and a batch with one error'
+extra=UNILENS_DOWNLOAD=0
+nested='{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"workspace_status","arguments":{"id":"x"}}}'
+escaped='{"jsonrpc":"2.0","id":"a\"b","method":"ping"}'
+negative='{"jsonrpc":"2.0","id":-6,"method":"ping"}'
+batch='[{"jsonrpc":"2.0","id":8,"method":"ping"},{"jsonrpc":"2.0","id":9,"method":"tools/list"}]'
+mcp ids "$nested" "$escaped" "$negative" "$batch"
+check 'valid JSON-RPC' lacks "$c/ids.sum" invalid
+check 'one answer per line' is "$(wc -l < "$c/ids.sum" | tr -d ' ')" 4
+check 'an id inside the arguments is not the request id' has "$c/ids.sum" 'text 7 Unilens is not available'
+check 'an escaped string id' has "$c/ids.sum" 'result "a\"b" {}'
+check 'a negative id' has "$c/ids.sum" 'result -6 {}'
+check 'a batch gets one error' has "$c/ids.sum" 'error null -32600 Unilens does not answer batches'
 end
 
 # --- Concurrency (test plan 6) ---------------------------------------------------------------------------------------
@@ -774,6 +890,56 @@ check 'launcher says downloading' has "$c/launcher.out" 'state: downloading (0 M
 rm -rf "$data/lock"
 end
 
+# Whether the worker that holds the lock downloads the archive; its pid in $worker.
+worker_downloading() {
+    { read -r worker _ < "$data/lock/owner"; } 2> /dev/null && [ -f "$data/tmp.$worker/$asset" ]
+}
+
+begin 'lock: waiting commands take over from a killed worker, download once more and all run the build'
+printf 'limit-rate = 100k\n' > "$home/.curlrc"
+url=$server/slow
+waiters=
+for i in 1 2 3 4 5 6; do
+    (run L version > "$c/w$i.out" 2> "$c/w$i.err"; echo "$status" > "$c/w$i.status") &
+    waiters="$waiters $!"
+done
+wait_for 10 worker_downloading || true
+if [ -n "${worker:-}" ]; then
+    kill -9 "$worker" 2> /dev/null || true
+    # Its curl would go on downloading on its own.
+    for pid in $(ps -A -ww -o pid= -o args= | awk -v t="$data/tmp.$worker/" 'index($0, t) && !/awk -v t=/ { print $1 }'); do
+        kill -9 "$pid" 2> /dev/null || true
+    done
+fi
+for pid in $waiters; do
+    wait "$pid" || true
+done
+ran=0
+for i in 1 2 3 4 5 6; do
+    if [ "$(cat "$c/w$i.status"):$(cat "$c/w$i.out")" = 0:0.1.0 ]; then
+        ran=$((ran + 1))
+    fi
+done
+check 'a worker was killed while it downloaded' test -n "${worker:-}"
+check 'every waiting command runs the build' is "$ran" 6
+check 'two GETs of the archive: the killed one and one more' is "$(gets "/slow/v0.1.0/$asset")" 2
+settle
+check 'no lock or temporary folder' no_leftovers
+end
+
+begin 'worker: outlives a kill of the process group and the processes of the command that started it'
+printf 'limit-rate = 100k\n' > "$home/.curlrc"
+url=$server/slow
+wrap="$python -I $T/py/group.py"
+run L version > "$c/group.out" 2> "$c/group.err"
+wrap=
+check 'the command was stopped' is "$(cat "$c/group.out")" ''
+check 'the download goes on and installs the build' wait_for 60 installed_in "$data" 0.1.0
+check 'one GET of the archive' is "$(gets "/slow/v0.1.0/$asset")" 1
+settle
+check 'no lock or temporary folder' no_leftovers
+end
+
 # --- Upgrade, fallback and cleanup (test plan 8) ---------------------------------------------------------------------
 
 begin 'upgrade: the previous build runs until the new one is installed; cleanup keeps two and any build in use'
@@ -786,6 +952,15 @@ check '0.2.0 not served: 0.1.0 runs' is "$(cat "$c/fallback.out")" 0.1.0
 check 'with a note on stderr' has "$c/fallback.err" 'unilens: running Unilens 0.1.0 until Unilens 0.2.0 is installed'
 run L launcher > "$c/launcher.out" 2>&1
 check 'launcher names the previous build' has "$c/launcher.out" 'source: previous release build'
+extra=UNILENS_DOWNLOAD=0
+run L version > "$c/off.out" 2> "$c/off.err"
+check 'downloads off: 0.1.0 runs' is "$(cat "$c/off.out")" 0.1.0
+check 'with a note that says why 0.2.0 does not come' has "$c/off.err" \
+    'unilens: running Unilens 0.1.0; Unilens 0.2.0 is not downloaded, because UNILENS_DOWNLOAD=0'
+run L launcher > "$c/off-launcher.out" 2>&1
+check 'launcher says so' has "$c/off-launcher.out" \
+    'problem: downloads are turned off (UNILENS_DOWNLOAD=0), so Unilens 0.2.0 is not downloaded'
+extra=
 mcp previous "$init"
 check 'mcp runs it too' has "$c/previous.sum" 'server fake-unilens 0.1.0'
 run L hook claude-post-tool-use < /dev/null > "$c/hook.out" 2> "$c/hook.err"
@@ -878,36 +1053,49 @@ extra=
 lpath=$plugin/bin:$std_path
 run L version > "$c/self.out" 2> "$c/self.err"
 check 'the launcher never runs itself from PATH' is "$(cat "$c/self.out")" 0.1.0
+lpath=$T/plugins/p020/bin:$std_path
+run L version > "$c/copy.out" 2> "$c/copy.err"
+check 'nor another copy, of another version' is "$(cat "$c/copy.out")" 0.1.0
+run L launcher > "$c/copy-launcher.out" 2>&1
+check 'launcher names the release build' has "$c/copy-launcher.out" 'source: release build'
 end
 
-begin 'precedence: an incomplete ~/.unilens/bin waits 10 s and never downloads'
+begin 'precedence: an incomplete ~/.unilens/bin waits 10 s, mcp as long as for a download, and never downloads'
+started=$(now)
 home=$c/empty-bin
 mkdir -p "$home/.unilens/bin"
 mcp_timeout=
-(mcp empty "$init") &
+(mcp empty "$init"; echo "$elapsed" > "$c/empty.elapsed") &
 first=$!
+home=$c/both
+mkdir -p "$home/.unilens/bin" "$home/.unilens/bin.old"
+mcp_timeout=10000
+(mcp both "$init"; echo "$elapsed" > "$c/both.elapsed") &
+second=$!
+mcp_timeout=
 home=$c/old-only
 mkdir -p "$home/.unilens/bin.old"
-(run L version > "$c/oldonly.out" 2> "$c/oldonly.err"; echo "$status" > "$c/oldonly.status") &
-second=$!
+(run L version > "$c/oldonly.out" 2> "$c/oldonly.err"; echo "$status $(($(now) - started))" > "$c/oldonly.status") &
+third=$!
 home=$c/swapping
 mkdir -p "$home/.unilens/bin.old"
 stub "$home/.unilens/bin/unilens" new-build
-started=$(now)
 (run L version > "$c/swap.out" 2> "$c/swap.err"; now > "$c/swap.done") &
-third=$!
+fourth=$!
 sleep 2
 touch "$home/.unilens/bin/.unilens-install"
-wait "$first" || true
-wait "$second" || true
-wait "$third" || true
-home=$c/empty-bin
-"$python" -I "$T/py/mcp.py" "$c/empty.out" > "$c/empty.sum"
-check 'an empty bin: the stand-in after about 10 s' within "$(($(now) - started))" 9 14
+for pid in $first $second $third $fourth; do
+    wait "$pid" || true
+done
+check 'an empty bin: mcp gives the stand-in after its 8 s budget' within "$(cat "$c/empty.elapsed")" 7 10
 check 'it says so' has "$c/empty.sum" \
     'not available in this session: ~/.unilens/bin holds no complete Unilens build; rerun scripts/install.sh'
-check 'only bin.old: exit 127' is "$(cat "$c/oldonly.status")" 127
-check 'it says so' has "$c/oldonly.err" 'unilens: ~/.unilens/bin holds no complete Unilens build'
+check 'MCP_TIMEOUT 10000 leaves mcp no time to wait' within "$(cat "$c/both.elapsed")" 0 2
+check 'it names both folders' has "$c/both.sum" \
+    '~/.unilens/bin holds no complete Unilens build, and ~/.unilens/bin.old is left from an unfinished scripts/install.sh'
+check 'only bin.old: exit 127 after about 10 s' within "$(cut -d ' ' -f 2 "$c/oldonly.status")" 9 13
+check 'with exit 127' is "$(cut -d ' ' -f 1 "$c/oldonly.status")" 127
+check 'it names bin.old' has "$c/oldonly.err" 'unilens: ~/.unilens/bin.old is left from an unfinished scripts/install.sh'
 check 'a swap that completes: the new build runs' is "$(cat "$c/swap.out")" 'new-build version'
 check 'as soon as its marker is written' within "$(($(cat "$c/swap.done") - started))" 1 5
 check 'no request' no_gets
@@ -919,6 +1107,7 @@ extra=UNILENS_DOWNLOAD=0
 mcp off "$init" "$call"
 check 'the stand-in says downloads are off' has "$c/off.sum" \
     'not available in this session: downloads are turned off (UNILENS_DOWNLOAD=0); set UNILENS_BIN or build with scripts/install.sh'
+check 'and does not ask Claude to tell the user, who chose it' lacks "$c/off.sum" 'tell the user'
 run L launcher fetch > "$c/fetch.out" 2> "$c/fetch.err"
 check 'launcher fetch exits 2' is "$status" 2
 check 'no request' no_gets
@@ -949,14 +1138,32 @@ check 'other characters become -' has "$c/odd.out" "data: $c/claude/plugins/data
 data=$c/claude/plugins/data/unilens-unilens
 end
 
-begin 'data folder: unknown outside a plugin cache without CLAUDE_PLUGIN_DATA'
+begin 'data folder: <config>/plugins/data/<plugin>-<marketplace> for a copy in a marketplace folder (loaded in place)'
+mkdir -p "$c/checkout/.claude-plugin"
+printf '{\n  "name": "my.market",\n  "owner": { "name": "Someone" },\n  "plugins": []\n}\n' \
+    > "$c/checkout/.claude-plugin/marketplace.json"
+cp -R "$T/plugins/p010" "$c/checkout/plugin"
+plugin=$c/checkout/plugin
+data=
+run L launcher > "$c/launcher.out" 2>&1
+check 'in ~/.claude' has "$c/launcher.out" "data: $home/.claude/plugins/data/unilens-my-market"
+extra="CLAUDE_CONFIG_DIR=$c/config"
+run L launcher > "$c/config.out" 2>&1
+check 'in CLAUDE_CONFIG_DIR' has "$c/config.out" "data: $c/config/plugins/data/unilens-my-market"
+run L version > "$c/version.out" 2> "$c/version.err"
+check 'installs there' installed_in "$c/config/plugins/data/unilens-my-market" 0.1.0
+check 'and runs' is "$(cat "$c/version.out")" 0.1.0
+data=$c/config/plugins/data/unilens-my-market
+end
+
+begin 'data folder: unknown outside a plugin cache and a marketplace folder without CLAUDE_PLUGIN_DATA'
 data=
 run L version > "$c/version.out" 2> "$c/version.err"
 check 'exit 127' is "$status" 127
 check 'says so' has "$c/version.err" \
-    "unilens: the plugin's data folder is unknown here (CLAUDE_PLUGIN_DATA is not set); run unilens from a Claude Code session or set UNILENS_BIN"
+    "unilens: this plugin copy has no data folder: CLAUDE_PLUGIN_DATA is not set, and the copy is neither in Claude Code's plugin cache nor in a marketplace folder; set CLAUDE_PLUGIN_DATA or UNILENS_BIN"
 mcp unknown "$init"
-check 'the stand-in says so' has "$c/unknown.sum" "the plugin's data folder is unknown here"
+check 'the stand-in says so' has "$c/unknown.sum" 'this plugin copy has no data folder'
 run L hook claude-post-tool-use < /dev/null > "$c/hook.out" 2>&1
 check 'the hook stays silent' is "$status:$(cat "$c/hook.out")" 0:
 run L launcher fetch > /dev/null 2>&1
@@ -996,6 +1203,10 @@ lpath=$T/shim/linux-x64:$std_path
 check 'Linux x86_64' is "$(platform)" "$linux_x64_rid"
 lpath=$T/shim/linux-arm64:$std_path
 check 'Linux aarch64' is "$(platform)" "$linux_arm64_rid"
+lpath=$T/shim/linux-x64:$T/shim/glibc:$T/shim/musl-ldd:$std_path
+check 'Linux with glibc, also with musl installed' is "$(platform)" linux-x64
+lpath=$T/shim/linux-x64:$T/shim/no-glibc:$T/shim/musl-ldd:$std_path
+check 'Linux with musl' is "$(platform)" linux-musl-x64
 lpath=$T/shim/linux-arm32:$std_path
 check 'Linux armv7l has none' is "$(platform)" none
 lpath=$std_path
@@ -1005,6 +1216,11 @@ check 'UNILENS_RID wins' is "$(platform)" osx-x64
 extra=UNILENS_RID=linux-musl-x64
 run L version > "$c/musl.out" 2> "$c/musl.err"
 check 'a platform the release lacks fails' has "$c/musl.err" 'release v0.1.0 has no build for linux-musl-x64'
+mcp musl "$init" "$call"
+check 'the stand-in proposes a build of their own, not another try' has "$c/musl.sum" \
+    "A build of one's own runs instead: \`UNILENS_RID=linux-musl-x64 scripts/install.sh\` in the Unilens repository makes one."
+check 'in workspace_status too' has "$c/musl.sum" 'text 3 Unilens 0.1.0 could not be installed'
+check 'without another try' lacks "$c/musl.sum" 'launcher fetch'
 end
 
 # --- unilens launcher (test plan 13) ---------------------------------------------------------------------------------

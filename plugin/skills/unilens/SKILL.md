@@ -100,5 +100,6 @@ unilens call file_outline '{"file": "Assets/Scripts/Player.cs"}' --project ../Ot
 `sh "${CLAUDE_PLUGIN_ROOT}/bin/unilens"` in its place. It prints the tool's text and exits with 1 when the tool
 reports an error. The first call starts a daemon for that project, which loads it (seconds, and about 1 GB of memory
 for a large project) and stops 30 minutes after the last call. Use the read-only tools there; run a refactoring in
-another project only with `"preview": true`, unless the user asked for that change. `unilens launcher` shows which
-build runs and whether a download is pending.
+another project only with `"preview": true`, unless the user asked for that change.
+`sh "${CLAUDE_PLUGIN_ROOT}/bin/unilens" launcher` shows which build runs and whether a download is pending; a plain
+`unilens launcher` fails when the user's own `unilens` comes first on `PATH`.

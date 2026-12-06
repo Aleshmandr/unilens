@@ -35,7 +35,7 @@ IDE gives a person:
   Release builds exist for:
   - macOS 15 or later, on Apple silicon or Intel;
   - Linux on x64 or Arm64 with glibc 2.27 or later. There is no release build for musl (Alpine); build from source
-    there.
+    there with `UNILENS_RID=linux-musl-x64 scripts/install.sh` (or `linux-musl-arm64`).
 
   These are the limits of .NET 10, which every build carries: its
   [list of supported OS versions](https://github.com/dotnet/core/blob/main/release-notes/10.0/supported-os.md) names
@@ -88,18 +88,20 @@ runs.
   repository. `<version>` is the plugin's version, and `<platform>` is `osx-arm64`, `osx-x64`, `linux-x64` or
   `linux-arm64`. The files come from `github.com`, which redirects to `release-assets.githubusercontent.com`. curl may
   use only HTTPS, also for redirects, and reads your `~/.curlrc` (a proxy, a CA bundle).
-- **When.** Once per plugin version, while no build of that version is installed: when a session starts the MCP
-  server, or when Claude runs `unilens` in its shell. The edit hook never downloads. The download runs in the
+- **When.** While no build of the plugin's version is installed: when a session starts the MCP server, or when Claude
+  runs `unilens` in its shell. The edit hook never downloads. A failed download starts again from the beginning at
+  the next start, or, after an unusable download, at the first start an hour later. The download runs in the
   background; a session waits for it about 8 seconds, a `unilens` command in Claude's shell up to 100 seconds.
 - **Checks.** `SHA256SUMS` is fetched first, and the archive must match its line; nothing is unpacked or run before
   that. The archive must hold one folder of plain files, and its `unilens version` must print the plugin's version.
   The build then goes into the plugin's data folder,
   `~/.claude/plugins/data/unilens-unilens/builds/unilens-<version>-<platform>/` (about 100 MB). The plugin keeps the
   current build and the newest previous one, and never deletes a build that a process still runs from.
-- **Integrity.** The releases of this repository are immutable: once a release is published, GitHub locks its tag
-  and files and attests them. The checksum comes from the same release, so it catches a broken, truncated or
-  replaced download; the trust rests on HTTPS to GitHub and on this repository. To check an archive yourself:
-  `gh release verify-asset v<version> unilens-<version>-<platform>.tar.gz -R Aleshmandr/unilens`.
+- **Integrity.** This repository publishes its releases as immutable releases: GitHub then locks the tag and files
+  of a release and attests them, and the Release workflow fails when `gh release verify` finds no attestation. The
+  launcher does not check the attestation. The checksum comes from the same release, so it catches a broken,
+  truncated or replaced download; the trust rests on HTTPS to GitHub and on this repository. To check an archive
+  yourself: `gh release verify-asset v<version> unilens-<version>-<platform>.tar.gz -R Aleshmandr/unilens`.
 - **What runs.** From that folder: the MCP server of every Claude Code session (`unilens mcp`), one daemon per Unity
   project, which exits 30 minutes after its last session, the edit hook, and `unilens` when Claude runs it in its
   shell. The daemon loads the project's own analyzers and source generators, as Unity does.
@@ -115,7 +117,8 @@ runs.
   state and logs, stays; delete it by hand.
 
 `unilens launcher` in Claude's shell shows which build runs and the state of the download, and
-`unilens launcher fetch` downloads now ([details](plugin/README.md#finding-the-executable)).
+`unilens launcher fetch` downloads now ([details](plugin/README.md#finding-the-executable)). When a `unilens` of your
+own comes earlier on `PATH`, `unilens` there is that executable, which has no `launcher` command.
 
 ## Build from source
 
@@ -187,7 +190,7 @@ The plugin's launcher runs the first of:
 1. `$UNILENS_BIN`, when it is set;
 2. `~/.unilens/bin/unilens`, the build of `scripts/install.sh` (while the script replaces that folder, the launcher
    waits up to 10 seconds for it and never downloads instead);
-3. `unilens` on `PATH`;
+3. `unilens` on `PATH`, other than a copy of the launcher;
 4. the release build of the plugin's version in the plugin's data folder;
 5. that build, downloaded now;
 6. the newest other release build in the data folder, until the download has finished.

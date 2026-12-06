@@ -33,7 +33,7 @@ newer runtimes. Warnings are errors. Package versions live only in `Directory.Pa
   `release.yml` (build, publish and verify the release archives) on a `vX.Y.Z` tag.
 
 `version` in `plugin/.claude-plugin/plugin.json` equals `<Version>` in `Directory.Build.props`. Releases follow
-[docs/development.md](docs/development.md#making-a-release): the tag first, `main` after a green Release run.
+[docs/development.md](docs/development.md#making-a-release): the tag first, `master` after a green Release run.
 
 A feature is a folder `src/Unilens.Core/Features/<Feature>/` plus `src/Unilens/Tools/<Feature>Tools.cs`. Its
 services register through an `IUnilensModule` implementation in the feature folder; do not add feature

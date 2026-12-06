@@ -55,7 +55,7 @@ jobs:
       fail-fast: true
       matrix:
         # The same platforms as the verify job. shells: the shells scripts/test-launcher.sh runs the launcher with; the
-        # tag is pushed before main, so CI may not have run on this commit.
+        # tag is pushed before master, so CI may not have run on this commit.
         include:
           - { rid: osx-arm64, os: macos-26, shells: /bin/sh /bin/dash }
           - { rid: osx-x64, os: macos-26-intel, shells: /bin/sh /bin/dash }
@@ -100,6 +100,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      attestations: read
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
@@ -129,8 +130,30 @@ jobs:
           done
           sha256sum unilens-*.tar.gz > SHA256SUMS
           cat SHA256SUMS
+      # A tag moved while this run built would publish the archives of one commit under the tag of another.
+      - name: The tag still names the commit this run built
+        run: |
+          set -eu
+          tagged=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          if [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::error::$TAG names $tagged now, not $GITHUB_SHA, which this run built; the run of the moved tag publishes it"
+            exit 1
+          fi
       - name: Create the release (draft, upload, publish)
         run: gh release create "$TAG" --verify-tag --title "Unilens $VERSION" --notes-file release-notes.md dist/unilens-*.tar.gz dist/SHA256SUMS
+      # GitHub attests a release only when release immutability is on, and the attestation may take a moment.
+      - name: The release is immutable and attested
+        run: |
+          set -eu
+          for attempt in 1 2 3 4 5 6; do
+            if gh release verify "$TAG"; then
+              exit 0
+            fi
+            echo "No attestation yet (attempt $attempt of 6)"
+            sleep 10
+          done
+          echo "::error::gh release verify finds no attestation of $TAG: release immutability was off when it was published; see docs/development.md, Making a release"
+          exit 1
 
   verify:
     name: Install ${{ matrix.rid }} from the published release

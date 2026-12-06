@@ -109,7 +109,8 @@ edit, and a skill that tells Claude when to use which tool. Outside Unity projec
   claude plugin install unilens@unilens --scope user
 
 Then start a new Claude Code session, or run /reload-plugins in an open one. The plugin is loaded from this
-checkout, so pulling a new version and running this script again updates both.
+checkout, so pulling a new version and running this script again updates both. If the plugin is already installed,
+for example from GitHub, leave the two commands out: it runs this build before any release build.
 EOF
 
 if [ "$install_dir" != "$default_install_dir" ]; then

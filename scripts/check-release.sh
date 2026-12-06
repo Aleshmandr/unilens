@@ -2,7 +2,7 @@
 # Checks that a release can be made from this commit, and writes its release notes.
 #
 #   scripts/check-release.sh                         versions and repository, on every push
-#   scripts/check-release.sh v1.2.3                  also the tag, its CHANGELOG.md section and its place after main
+#   scripts/check-release.sh v1.2.3                  also the tag, its CHANGELOG.md section and its place after master
 #   scripts/check-release.sh [v1.2.3] --notes FILE   also writes the release notes: that section, or [Unreleased]
 #                                                    without a tag (a dry run), and how to install and verify
 #
@@ -90,10 +90,10 @@ if [ -n "$tag" ]; then
     elif ! section "## [$version]" | grep -q '[^[:space:]]'; then
         error "the section of $version in CHANGELOG.md is empty"
     fi
-    # main on GitHub moves to the tag only after a green release, so the tag must be able to fast-forward it.
-    if git -C "$repo" rev-parse --verify --quiet refs/remotes/origin/main > /dev/null 2>&1 &&
-        ! git -C "$repo" merge-base --is-ancestor refs/remotes/origin/main HEAD; then
-        error "HEAD does not contain origin/main, so main could not fast-forward to $tag"
+    # master on GitHub moves to the tag only after a green release, so the tag must be able to fast-forward it.
+    if git -C "$repo" rev-parse --verify --quiet refs/remotes/origin/master > /dev/null 2>&1 &&
+        ! git -C "$repo" merge-base --is-ancestor refs/remotes/origin/master HEAD; then
+        error "HEAD does not contain origin/master, so master could not fast-forward to $tag"
     fi
 fi
 

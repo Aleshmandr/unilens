@@ -207,57 +207,71 @@ Claude Code also puts the plugin's `bin/` on the `PATH` of its Bash tool, so Cla
 another project.
 
 **Where the executable comes from.** The launcher runs the first of: `$UNILENS_BIN` (when it is set but not the
-executable, that is the error, and nothing else is tried); `~/.unilens/bin/unilens`; `unilens` on `PATH` (never
-itself, and a launcher started by another launcher does not search `PATH` again); the release build of the plugin's
-version in the plugin's data folder; a download of that build; the newest other release build there. A build of the user's own always wins,
-and while one is found nothing is downloaded, so a computer with `scripts/install.sh` never downloads.
-`UNILENS_USE_RELEASE=1` skips `~/.unilens/bin` and `PATH`, to try the release path on such a computer.
+executable, that is the error, and nothing else is tried); `~/.unilens/bin/unilens`; `unilens` on `PATH` (never a copy
+of the launcher, which it recognizes by the word `__fetch-worker` in the file, so that another plugin version's `bin/`
+on `PATH` does not run its own release; and a launcher started by another launcher does not search `PATH` again); the
+release build of the plugin's version in the plugin's data folder; a download of that build; the newest other release
+build there. A build of the user's own always wins, and while one is found nothing is downloaded, so a computer with
+`scripts/install.sh` never downloads. `UNILENS_USE_RELEASE=1` skips `~/.unilens/bin` and `PATH`, to try the release path
+on such a computer.
 
 **The install.sh guard.** `scripts/install.sh` replaces `~/.unilens/bin` in steps: it moves the folder to `bin.old`,
 copies the new build into `bin`, marks it with `.unilens-install` and removes `bin.old`. A session that started in
 between would find no executable and download 40 MB. So while `bin` or `bin.old` exists without a complete build (a
-runnable `unilens`, and the mark while `bin.old` exists), the launcher polls once a second for up to 10 seconds. The
-hook and `unilens launcher` do not wait: install.sh stops every daemon before the swap, so the hook would find none
-anyway. When the build is still incomplete, the launcher tries `PATH` but never downloads.
+runnable `unilens`, and the mark while `bin.old` exists), the launcher polls once a second until 10 seconds after it
+started; `mcp` stops at its download wait (below) when that is shorter, because both count against Claude Code's start
+limit. The hook and `unilens launcher` do not wait: install.sh stops every daemon before the swap, so the hook would
+find none anyway. When the build is still incomplete, the launcher names the folder that is left over, tries `PATH`
+but never downloads.
 
 **Release builds.** A release `vX.Y.Z` holds `unilens-X.Y.Z-<rid>.tar.gz` for `osx-arm64`, `osx-x64`, `linux-x64` and
 `linux-arm64` (one folder `unilens-X.Y.Z-<rid>/` with the self-contained publish output, `LICENSE` and
 `THIRD-PARTY-NOTICES.md`), and `SHA256SUMS`. A file's URL is `<repository>/releases/download/vX.Y.Z/<file>`, with
-`repository` and `version` from `plugin/.claude-plugin/plugin.json`: the manifest is the one source of both, so a
-plugin copy downloads the build of its own version, and a copy without `repository` has no release build.
-`UNILENS_RELEASE_URL` replaces the base with `https://…`, `file://…` (a mirror or an offline folder) or `http://` to
-`127.0.0.1`, `localhost` or `[::1]` (tests). The platform comes from `UNILENS_RID`, else from `uname`; a shell under
-Rosetta reports `x86_64`, so on a Mac with `hw.optional.arm64` the launcher still takes `osx-arm64`. Linux with musl is
-`linux-musl-<arch>`, for which no build is published. Other systems, such as Git Bash on Windows, have no platform:
-the hook stays silent and `mcp` serves the stand-in. Releases added no hook and no server entry, so native Windows
-starts the plugin as before.
+`repository` and `version` from `plugin/.claude-plugin/plugin.json`: the manifest is the one source of both, so a plugin
+copy downloads the build of its own version, and a copy without `repository` has no release build. `UNILENS_RELEASE_URL`
+replaces the base with `https://…`, `file://…` (a mirror or an offline folder) or `http://` to `127.0.0.1`, `localhost`
+or `[::1]` (tests). The platform comes from `UNILENS_RID`, else from `uname`; a shell under Rosetta reports `x86_64`, so
+on a Mac with `hw.optional.arm64` the launcher still takes `osx-arm64`. Linux with musl is `linux-musl-<arch>`, for
+which no build is published: `getconf GNU_LIBC_VERSION` fails there, and `ldd --version` names musl or `/lib/ld-musl-*`
+exists. A system whose `getconf` knows glibc is glibc even with musl's loader installed, as Debian's `musl` package
+does. Other systems, such as Git Bash on Windows, have no platform: the hook stays silent and `mcp` serves the stand-in.
+Releases added no hook and no server entry, so native Windows starts the plugin as before.
 
-**Data layout.** The data folder is `CLAUDE_PLUGIN_DATA` (`~/.claude/plugins/data/unilens-unilens`), which Claude
-Code exports to plugin servers and hooks and keeps across plugin updates. The Bash tool does not get it; there the
-launcher derives it from its own path in the plugin cache:
-`<plugins>/cache/<marketplace>/<plugin>/<version>/bin/unilens` gives `<plugins>/data/<id>`, where `<id>` is
-`<plugin>@<marketplace>` with every character outside `[A-Za-z0-9_-]` turned into `-`, Claude Code's rule. It holds:
+**Data layout.** The data folder is `CLAUDE_PLUGIN_DATA` (`~/.claude/plugins/data/unilens-unilens`), which Claude Code
+exports to plugin servers and hooks and keeps across plugin updates. The Bash tool does not get it; there the launcher
+derives it from its own path. In the plugin cache, `<plugins>/cache/<marketplace>/<plugin>/<version>/bin/unilens` gives
+`<plugins>/data/<id>`, where `<id>` is `<plugin>@<marketplace>` with every character outside `[A-Za-z0-9_-]` turned into
+`-`, Claude Code's rule. A marketplace added from a local folder runs the plugin from that folder; when
+`.claude-plugin/marketplace.json` is in the folder above the plugin's, the names come from it and from `plugin.json`,
+and the folder is `${CLAUDE_CONFIG_DIR:-~/.claude}/plugins/data/<id>`. It holds:
 
 - `builds/unilens-X.Y.Z-<rid>/`, each with a `.unilens-download` marker (version, platform, SHA-256, URL, time). The
   marker is written before the folder is moved in, and a build counts only with it;
-- `lock/`, with the line `<pid> <epoch>` in `lock/owner`, while a download runs;
+- `lock/`, with the line `<pid> <epoch>` in `lock/owner`, while a download runs, and `lock.break/` while a process
+  removes a stale lock;
 - `tmp.<pid>/` of a running download and `trash.<pid>/` of a removal;
 - `last-failure`: `<epoch> <version>-<rid> <class> <reason>`.
 
-**Worker and lock.** A download runs in a detached worker, `/bin/sh <launcher> __fetch-worker` under `nohup` (and
-`setsid` where it exists) with its standard streams closed, so it outlives the process that started it and Claude
-Code never waits for it. The starting launcher takes the lock with `mkdir`, so of several sessions that start
-together one downloads and the others wait for the marker. A lock is stale when its owner's pid is dead, when the
-owner line is older than 30 minutes, or when it has no owner line and is older than 2 minutes (one without an owner
-line is being taken at that moment); a stale lock is renamed away and taken over, also by a command that waits on it.
-A worker removes the lock only while the owner line names it. Correctness does not depend on the lock: an install is
-the rename of a complete, verified folder into `builds/`, and a move into the parent fails rather than nests when
-another worker was first. The worker:
+**Worker and lock.** A download runs in a detached worker, `/bin/sh <launcher> __fetch-worker <pid>` under `nohup`,
+started from a subshell that exits at once, in a session of its own (`setsid`, or perl's `POSIX::setsid` on macOS, which
+has no `setsid` command), with its standard streams closed. So it outlives the process that started it and a kill of
+that process's group or children, as when the Bash tool stops a command, and Claude Code never waits for it. The
+starting launcher takes the lock with `mkdir` and writes its own pid as the owner; the worker, given that pid, replaces
+it with its own, and exits when the lock names another process, which then downloads itself. So of several sessions that
+start together one downloads and the others wait for the marker. A lock is stale when its owner's pid is dead, when the
+owner line is older than 30 minutes, or when it has no owner line and is older than 2 minutes (one without an owner line
+is being taken at that moment). A stale lock is removed under a second lock, `lock.break`, by one process at a time
+after it has checked again that the lock is stale; then whoever creates `lock` first takes it over, also a command that
+waits on it. A waiting command whose lock is gone without a failure of this version since it started (the worker was
+killed) starts a new download. A worker removes the lock only while the owner line names it. Each download ends within
+30 minutes, so a lock that old has no live download. Correctness does not depend on the lock: an install is the rename
+of a complete, verified folder into `builds/`, and a move into the parent fails rather than nests when another worker
+was first. The worker:
 
 1. removes the leftovers of dead processes (`tmp.*`, `trash.*`, stale locks) and requires about 300 MB free;
-2. downloads `SHA256SUMS`, then the archive, with curl limited to the base's protocol, also for redirects
-   (`--proto`, `--proto-redir`), with two retries and time limits, and without `-q`, so the user's `~/.curlrc` (proxy,
-   CA bundle) applies;
+2. downloads `SHA256SUMS`, then the archive, with curl limited to the base's protocol (`--proto`) and redirects to
+   `https://` (`--proto-redir`), with retries only within the first minute, at most 2 and 25 minutes per attempt, and
+   without `-q`, so the user's `~/.curlrc` (proxy, CA bundle) applies. A space in the release URL is sent as `%20`;
 3. compares the archive's SHA-256 (`sha256sum`, `shasum` or `openssl`) with its line in `SHA256SUMS`;
 4. tests the archive with `gzip -t`, lists it and refuses entries outside the folder `unilens-X.Y.Z-<rid>/` or with
    `..`; unpacks it through a pipe (`gzip -dc | tar -xf -`), which copies no quarantine attribute on macOS; refuses
@@ -267,14 +281,16 @@ another worker was first. The worker:
 6. writes the marker, moves the folder into `builds/`, deletes `last-failure` and cleans up.
 
 A failure is recorded as a fixed phrase, never as text from the network; the host and URL in it come from the
-manifest or the environment.
+manifest or the environment, and every URL the launcher shows, writes into a message or the marker, or sends in the
+stand-in's instructions drops the user name, password, query and fragment it may hold.
 
-**Waiting.** Claude Code waits `MCP_TIMEOUT` (30 seconds by default) for a server to start, and the proxy takes up to
-20 seconds of it for its first connection to a daemon. So `mcp` waits for a download `MCP_TIMEOUT`/1000 − 22 seconds,
-at least 0 and at most 60, which is 8 seconds by default, and then runs the build, the previous build or the stand-in.
-Another command waits up to 100 seconds (Claude's Bash tool stops a command after 120 seconds by default), or as long
-as `mcp` when a previous build can run instead. A hook never waits and never downloads: it runs after every edit and
-has a budget of its own.
+**Waiting.** Claude Code waits `MCP_TIMEOUT` (30 seconds by default) for a server to start, and the proxy takes up to 20
+seconds of it for its first connection to a daemon. So `mcp` waits for a download until `MCP_TIMEOUT`/1000 − 22 seconds
+after the launcher started, at least 0 and at most 60, which is 8 seconds by default, and then runs the build, the
+previous build or the stand-in. Every wait is counted from the launcher's start, so the install.sh guard and the
+download wait share one budget. Another command waits up to 100 seconds (Claude's Bash tool stops a command after 120
+seconds by default), or as long as `mcp` when a previous build can run instead. A hook never waits and never downloads:
+it runs after every edit and has a budget of its own.
 
 **No SessionStart hook.** The MCP server starts the download itself, in every session, so no hook is needed for it.
 A synchronous SessionStart hook would delay the first prompt, it would have to stay silent because its output goes
@@ -293,27 +309,33 @@ no launcher sees half a build.
 **Cooldown.** Automatic starts (`mcp` and other commands) start no worker while `last-failure` is younger than an
 hour, names this `<version>-<rid>` and has the class `unusable`: a hash mismatch, an archive that does not unpack or
 holds more than the build, no build for the platform, a build that does not run or reports another version. Another
-download would fail the same way. Network failures have no cooldown: they cost no download, and an offline session
-retries at its next start. A new plugin version is a new key and retries at once, and `unilens launcher fetch`
-ignores the cooldown.
+download would fail the same way. Network failures have no cooldown, so an offline session retries at its next start;
+a failure in the middle of the archive costs what was downloaded, because every try starts from the beginning. A new
+plugin version is a new key and retries at once, and `unilens launcher fetch` ignores the cooldown. When the failure
+means that the release build cannot run here (no build for the platform, a build that does not run or reports another
+version), the messages advise a build of one's own (`UNILENS_RID=linux-musl-<arch> scripts/install.sh` on musl)
+instead of another try.
 
 **Trust.** The expected hash comes from the `SHA256SUMS` of the same release, over HTTPS. It catches truncation, a
 broken proxy or CDN, and a wrong file under the right name. Authenticity rests on TLS to GitHub, on control of the
-repository, and on release immutability, a required setting of the repository: once a release is published, its tag
-and files cannot change, and GitHub attests them (`gh release verify-asset`). Users get new code only when the
-plugin's version changes. Whoever can publish a release in the repository can also change the launcher, so the
-launcher and the builds share one root of trust. No Developer ID signature or notarization is needed: the SDK signs
-the apphost ad hoc, which Apple silicon accepts for files without a quarantine attribute, and neither curl nor the
-piped unpack adds one.
+repository, and on release immutability, a required setting of the repository: once a release is published, its tag and
+files cannot change, and GitHub attests them (`gh release verify-asset`). The Release workflow fails when
+`gh release verify` finds no attestation of the release it published; the launcher does not check it. Users get new code
+only when the plugin's version changes. Whoever can publish a release in the repository can also change the launcher, so
+the launcher and the builds share one root of trust. No Developer ID signature or notarization is needed: the SDK signs
+the apphost ad hoc, which Apple silicon accepts for files without a quarantine attribute, and neither curl nor the piped
+unpack adds one.
 
-**The stand-in.** Without an executable, `hook` exits 0 silently. Any other command writes one line
-`unilens: <problem>` on stderr; `mcp` then serves as a stand-in MCP server written in `sh` until stdin closes, and the
-rest exit 127. The stand-in answers `initialize` with the plugin's version as `serverInfo.version` and instructions for
-the state at that moment (downloading, failed with the reason, or another problem) that send Claude to grep and Read
-meanwhile; `tools/list` with one read-only tool, `workspace_status`, as `FallbackServer` has; `tools/call` with the
-state when it is called (the megabytes so far, downloaded with a request to reconnect through `/mcp`, failed, or the
-problem); `ping` with an empty result; and any other request with error -32601. Failing instead would make Claude Code
-skip the server in every project for 15 minutes (see `unilens mcp`).
+**The stand-in.** Without an executable, `hook` exits 0 silently. Any other command writes one line `unilens: <problem>`
+on stderr; `mcp` then serves as a stand-in MCP server written in `sh` until stdin closes, and the rest exit 127. The
+stand-in answers `initialize` with the plugin's version as `serverInfo.version` and instructions for the state at that
+moment (downloading, failed with the reason, or another problem) that send Claude to grep and Read meanwhile;
+`tools/list` with one read-only tool, `workspace_status`, as `FallbackServer` has; `tools/call` with the state when it
+is called (the megabytes so far, downloaded with a request to reconnect through `/mcp`, failed, or the problem); `ping`
+with an empty result; any other request with error -32601; and a batch with one error -32600 whose id is null. It reads
+the method and id only from the top level of a request, and a request whose id is not a number or a string gets no
+answer, as a notification. Failing instead would make Claude Code skip the server in every project for 15 minutes (see
+`unilens mcp`).
 
 **Reserved commands.** The launcher handles `launcher` (diagnostics; it never downloads), `launcher fetch` (download
 now; exit code 0, 1 or 2) and `__fetch-worker` before any lookup. The executable must never define commands with these
@@ -323,7 +345,7 @@ A marketplace added from a local folder loads the plugin in place, so changes ap
 `/reload-plugins`; a marketplace served from git loads a copy that changes only with `version` in
 `plugin/.claude-plugin/plugin.json`, which is kept equal to the Unilens version. That version also names the release
 the launcher downloads, so a version change reaches users only through a release: the `vX.Y.Z` tag is built,
-published and verified on GitHub before `main` names the version ([development.md](development.md#making-a-release)).
+published and verified on GitHub before `master` names the version ([development.md](development.md#making-a-release)).
 `scripts/test-launcher.sh` tests the launcher's paths against fake releases.
 
 ### Other commands

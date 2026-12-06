@@ -159,14 +159,17 @@ scripts/test-launcher.sh /bin/sh
 scripts/test-launcher.sh /bin/dash
 ```
 
-It builds fake release archives with python3, serves them with `python3 -m http.server` on 127.0.0.1, and puts
-`uname` and `ps` stand-ins first on `PATH` where a case needs another platform or process list. Every launcher run gets `env -i` with a
+It builds fake release archives with python3, serves them with a small python3 HTTP server on 127.0.0.1 (which can
+also redirect to `http://`), and puts `uname`, `ps`, `getconf` and `ldd` stand-ins first on `PATH` where a case needs
+another platform or process list. Every launcher run gets `env -i` with a
 scratch HOME, data folder, `UNILENS_HOME` and `TMPDIR`, so your `~/.unilens`, your daemons and your Claude Code
 configuration are never read. The cases cover the MCP path and its wait, the hook, failed downloads and the cooldown,
-archives with `..` paths, links or a second folder, the release URLs the launcher accepts, the stand-in during a slow
-download, concurrent starts, the lock, upgrades with the fallback and the cleanup, the lookup order, the data folder
-in Claude's Bash tool, platforms, and `unilens launcher`. It prints one PASS or FAIL line per case and exits with 1
-when one failed; a shell takes about 80 seconds. It needs python3, curl, tar and gzip, and no .NET.
+archives with `..` paths, links or a second folder, the release URLs the launcher accepts, redirects and credentials
+in them, the stand-in during a slow download and the ids it answers, concurrent starts, the lock and its takeover
+from a killed worker, a worker that outlives a kill of its process group, upgrades with the fallback and the cleanup,
+the lookup order, the data folder in Claude's Bash tool and in a marketplace folder, platforms, and
+`unilens launcher`. It prints one PASS or FAIL line per case and exits with 1 when one failed; a shell takes about two
+minutes. It needs python3, curl, tar and gzip, and no .NET.
 
 For a quick look at the stand-in, send it an `initialize` request:
 
@@ -273,7 +276,7 @@ and a socket path may have at most 104 bytes.
 - `repository` in `plugin.json` is `https://github.com/OWNER/NAME`, and in GitHub Actions the repository the workflow
   runs in (so the CI of a fork fails until its `plugin.json` names the fork);
 - with a tag, also: the tag is `v<Version>`, `CHANGELOG.md` has a section `## [X.Y.Z] - YYYY-MM-DD` that is not
-  empty, and `HEAD` contains `origin/main` when that ref exists, so that `main` can later fast-forward to the tag;
+  empty, and `HEAD` contains `origin/master` when that ref exists, so that `master` can later fast-forward to the tag;
 - `--notes FILE` writes the release notes: that section, or `[Unreleased]` without a tag, and how to install the
   plugin and verify an archive.
 
@@ -294,9 +297,11 @@ plugin](#the-claude-code-plugin)).
   2. `build`, on four runners: `osx-arm64` on `macos-26`, `osx-x64` on `macos-26-intel`, `linux-x64` on
      `ubuntu-24.04` and `linux-arm64` on `ubuntu-24.04-arm`. Each runs the launcher tests, `dotnet test` and
      `package.sh <rid>` with its install check, because CI may not have run on a commit that is pushed only as a tag.
-  3. `publish`: writes `SHA256SUMS` of the archives, refuses an archive of another version, and creates the release
-     with `gh release create --verify-tag`, which makes a draft, uploads the files and then publishes it. It is the
-     only job that can write to the repository, and it checks out nothing.
+  3. `publish`: writes `SHA256SUMS` of the archives, refuses an archive of another version, refuses to publish when
+     the tag no longer names the commit the run built, and creates the release with `gh release create --verify-tag`,
+     which makes a draft, uploads the files and then publishes it. Then `gh release verify` must find GitHub's
+     attestation of the release, which exists only when release immutability is on; it tries for about a minute. It
+     is the only job that can write to the repository, and it checks out nothing.
   4. `verify`, on the same four runners: `check-install.sh` without an argument, so the launcher of the tag downloads
      the published release from GitHub, checks it and runs it.
 - `.github/dependabot.yml` proposes updates of the actions once a month.
@@ -311,17 +316,19 @@ reaches users only with a new Unilens release built after it.
 
 ### One-time setup on GitHub
 
-1. Settings → Releases → **Enable release immutability**. This is required: the launcher trusts the `SHA256SUMS` of a
+1. Create https://github.com/Aleshmandr/unilens as a **public** repository, with nothing in it. It must be public: the
+   launcher downloads releases without credentials.
+2. Settings → Releases → **Enable release immutability**. This is required: the launcher trusts the `SHA256SUMS` of a
    release because nobody can replace the files of a published release or move its tag. It applies only to releases
-   published after it is turned on, so turn it on before the first release.
-2. Recommended: a tag ruleset for `v*` that lets only administrators create, update and delete such tags;
+   published after it is turned on, so turn it on before the first release; `publish` fails without it.
+3. Recommended: a tag ruleset for `v*` that lets only administrators create, update and delete such tags;
    Settings → Actions → General → Workflow permissions: **Read repository contents**; a passkey as the account's
    second factor.
 
 ### Making a release
 
-The tag goes to GitHub first, and `main` follows only after the Release run is green. Users get a version from
-`plugin.json` on `main`, so `main` never names a version that cannot be downloaded. Work happens on `main`.
+The tag goes to GitHub first, and `master` follows only after the Release run is green. Users get a version from
+`plugin.json` on `master`, so `master` never names a version that cannot be downloaded. Work happens on `master`.
 
 1. Set `<Version>` in `Directory.Build.props` and `version` in `plugin/.claude-plugin/plugin.json` to X.Y.Z. In
    `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and put an empty `## [Unreleased]` above
@@ -329,26 +336,32 @@ The tag goes to GitHub first, and `main` follows only after the Release run is g
 2. Check locally: `scripts/check-release.sh vX.Y.Z && scripts/package.sh`. On an Apple silicon Mac with Rosetta,
    `scripts/package.sh osx-x64` also installs and runs the Intel build.
 3. Tag, and push only the tag: `git tag -a vX.Y.Z -m "Unilens X.Y.Z" && git push origin vX.Y.Z`. The push uploads
-   the commit; `main` on GitHub does not move.
-4. Watch Actions → Release: check, build ×4, publish, verify ×4. When it is green, run `git push origin main`, which
-   fast-forwards. Users get X.Y.Z from then on.
+   the commit; `master` on GitHub does not move.
+4. Watch Actions → Release: check, build ×4, publish, verify ×4. When it is green, run `git push origin master`,
+   which fast-forwards. Users get X.Y.Z from then on.
 
-For the first release, 0.1.0, nobody can install yet, so the tag and `main` go together:
-`git remote add origin https://github.com/Aleshmandr/unilens.git && git push origin main v0.1.0`.
+The first release, 0.1.0, is the exception: `master` went to GitHub before it, because the workflows must be there
+for a dry run. Until 0.1.0 is published, an install gets the stand-in, which says that 0.1.0 is not published yet.
+In step 4, `master` is then pushed with the release commit.
 
-A dry run: Actions → Release → Run workflow, on any branch. It runs `check` without a tag (versions, repository,
-notes from `[Unreleased]`) and `build` on the four runners, install checks included, and skips `publish` and
-`verify`: nothing is published.
+A dry run: Actions → Release → Run workflow, on any branch; the button appears once the workflow is on `master`
+on GitHub. It runs `check` without a tag (versions, repository, notes from `[Unreleased]`) and `build` on the four
+runners, install checks included, and skips `publish` and `verify`: nothing is published. Run it before the first
+release and after a change of the workflows.
 
 When a run fails:
 
-- **Before `publish`**, no release exists and the tag can still move. Fix the cause in a new commit, then
-  `git tag -fa vX.Y.Z -m "Unilens X.Y.Z" && git push -f origin vX.Y.Z`.
+- **Before `publish`**, no release exists and the tag can still move. Cancel the run if it still runs: its `publish`
+  would refuse the moved tag anyway. Fix the cause in a new commit, then
+  `git tag -fa vX.Y.Z -m "Unilens X.Y.Z" && git push -f origin vX.Y.Z`, and push `master` only when the new run is green
+  (step 4).
 - **In `publish`**, `gh release create` may leave a draft release. Delete the draft under Releases and re-run the
-  failed jobs; the archives of `build` are kept for 3 days.
+  failed jobs; the archives of `build` are kept for 3 days. When the release was published but `gh release verify`
+  found no attestation, release immutability was off, and the release can still change: turn immutability on, delete
+  the release and its tag (`gh release delete vX.Y.Z --cleanup-tag`), and push the tag again.
 - **In `verify`**, the release is published and immutable. If the cause was the runner or the network, re-run
-  `verify`. Otherwise do not push `main`: fix the cause and release X.Y.Z+1. Users never get X.Y.Z, because
-  `plugin.json` on `main` still names the previous version.
+  `verify`. Otherwise do not push `master`: fix the cause and release X.Y.Z+1. Users never get X.Y.Z, because
+  `plugin.json` on `master` still names the previous version.
 
 ## Project layout
 

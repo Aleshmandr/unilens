@@ -56,18 +56,20 @@ a project's `.mcp.json` or `.claude/settings*.json`.
   `<platform>` is `osx-arm64`, `osx-x64`, `linux-x64` or `linux-arm64`. The files come from `github.com`, which
   redirects to `release-assets.githubusercontent.com`. curl may use only HTTPS, also for redirects, and reads your
   `~/.curlrc` (a proxy, a CA bundle).
-- **When.** Once per plugin version, while no build of that version is installed: when a session starts the MCP
-  server, or when Claude runs `unilens` in its shell. The edit hook never downloads. The download runs in the
+- **When.** While no build of the plugin's version is installed: when a session starts the MCP server, or when Claude
+  runs `unilens` in its shell. The edit hook never downloads. A failed download starts again from the beginning at
+  the next start, or, after an unusable download, at the first start an hour later. The download runs in the
   background; a session waits for it about 8 seconds, a `unilens` command in Claude's shell up to 100 seconds.
 - **Checks.** `SHA256SUMS` is fetched first, and the archive must match its line; nothing is unpacked or run before
   that. The archive must hold one folder of plain files, and its `unilens version` must print the plugin's version.
   The build then goes into the plugin's data folder,
   `~/.claude/plugins/data/unilens-unilens/builds/unilens-<version>-<platform>/` (about 100 MB). The plugin keeps the
   current build and the newest previous one, and never deletes a build that a process still runs from.
-- **Integrity.** The releases of the repository are immutable: once a release is published, GitHub locks its tag
-  and files and attests them. The checksum comes from the same release, so it catches a broken, truncated or
-  replaced download; the trust rests on HTTPS to GitHub and on the repository. To check an archive yourself:
-  `gh release verify-asset v<version> unilens-<version>-<platform>.tar.gz -R Aleshmandr/unilens`.
+- **Integrity.** The repository publishes its releases as immutable releases: GitHub then locks the tag and files of
+  a release and attests them, and the Release workflow fails when `gh release verify` finds no attestation. The
+  launcher does not check the attestation. The checksum comes from the same release, so it catches a broken,
+  truncated or replaced download; the trust rests on HTTPS to GitHub and on the repository. To check an archive
+  yourself: `gh release verify-asset v<version> unilens-<version>-<platform>.tar.gz -R Aleshmandr/unilens`.
 - **What runs.** From that folder: the MCP server of every Claude Code session (`unilens mcp`), one daemon per Unity
   project, which exits 30 minutes after its last session, the edit hook, and `unilens` when Claude runs it in its
   shell. The daemon loads the project's own analyzers and source generators, as Unity does.
@@ -89,39 +91,48 @@ The launcher runs the first of:
 1. `$UNILENS_BIN`, when it is set. It must be the executable; anything else is an error, not a reason to look further.
 2. `~/.unilens/bin/unilens`, where `scripts/install.sh` installs. The script moves that folder to `bin.old`, copies
    the new build into `bin`, marks it with `.unilens-install` and removes `bin.old`. While either folder exists without
-   a complete build, the launcher waits up to 10 seconds for it (the hook and `unilens launcher` do not wait). When the
-   build is still incomplete, it tries `PATH` but downloads nothing.
-3. `unilens` on `PATH`, never the launcher itself or another copy of it.
+   a complete build, the launcher waits for it until 10 seconds after it started, the MCP server no longer than it
+   would wait for a download (the hook and `unilens launcher` do not wait). When the build is still incomplete, it
+   tries `PATH` but downloads nothing.
+3. `unilens` on `PATH`, never a copy of the launcher, such as the `bin/unilens` of another plugin version: a file
+   that contains the word `__fetch-worker` is a launcher.
 4. The release build of the plugin's version in the data folder, `builds/unilens-<version>-<platform>/`, which the
    download marks with `.unilens-download`.
 5. A download of that build, unless a hook runs, downloads are turned off, or a cooldown applies (below).
 6. The newest other release build in the data folder, by version number, until the download has finished. The
-   launcher then writes `unilens: running Unilens A until Unilens B is installed` on standard error.
+   launcher then writes `unilens: running Unilens A until Unilens B is installed` on standard error, or
+   `unilens: running Unilens A; Unilens B is not downloaded, because UNILENS_DOWNLOAD=0`.
 
 `UNILENS_USE_RELEASE=1` skips steps 2 and 3, to try the release path on a computer that has a build of its own.
 
 **The data folder** is `CLAUDE_PLUGIN_DATA`, which Claude Code sets for the MCP server and the hook:
 `~/.claude/plugins/data/unilens-unilens`, kept across plugin updates. Claude's Bash tool does not set it; there the
-launcher derives the folder from its own path in the plugin cache:
-`<plugins>/cache/unilens/unilens/<version>/bin/unilens` gives `<plugins>/data/unilens-unilens`. Run from anywhere else
-without `CLAUDE_PLUGIN_DATA`, it has no data folder and no release build. The folder holds `builds/`, while a download
-runs `lock/` and `tmp.<pid>/`, and after a failed one `last-failure`.
+launcher derives the folder from its own path. In the plugin cache,
+`<plugins>/cache/unilens/unilens/<version>/bin/unilens` gives `<plugins>/data/unilens-unilens`. In a marketplace added
+from a local folder, such as this checkout, the plugin runs from that folder; when `.claude-plugin/marketplace.json`
+is next to the plugin's folder, the launcher takes the plugin's and the marketplace's names from the two manifests:
+`~/.claude/plugins/data/<plugin>-<marketplace>`, under `CLAUDE_CONFIG_DIR` instead of `~/.claude` when that is set.
+Run from anywhere else without `CLAUDE_PLUGIN_DATA`, it has no data folder and no release build. The folder holds
+`builds/`, while a download runs `lock/` and `tmp.<pid>/`, and after a failed one `last-failure`.
 
-**The platform** comes from `uname`: Darwin gives `osx`, Linux `linux` (`linux-musl` when `/lib/ld-musl-*` exists,
-for which no release build is published), `arm64` or `aarch64` gives `arm64`, `x86_64` or `amd64` gives `x64`. A shell
-under Rosetta still gets `osx-arm64`. Other systems, such as Git Bash on Windows, have no release build: the hook
-stays silent, and the server serves the stand-in below.
+**The platform** comes from `uname`: Darwin gives `osx`, Linux `linux`, `arm64` or `aarch64` gives `arm64`, `x86_64`
+or `amd64` gives `x64`. Linux is `linux-musl`, for which no release build is published, when
+`getconf GNU_LIBC_VERSION` fails and `ldd --version` names musl or `/lib/ld-musl-*` exists; a glibc system with
+Debian's `musl` package installed stays `linux`. A shell under Rosetta still gets `osx-arm64`. Other systems, such as
+Git Bash on Windows, have no release build: the hook stays silent, and the server serves the stand-in below.
 
-**The download** runs in a detached worker process, so a session that stops waiting does not stop it. The worker
-holds the folder `lock` in the data folder, so sessions that start together download once; a lock whose owner has
-died, or is older than 30 minutes, is taken over. The worker needs about 300 MB free there. It fetches `SHA256SUMS`
-and the archive with curl (two retries; it gives up after 30 minutes, or when slower than 1 KB/s for a minute),
-checks the hash, tests and lists the archive, unpacks it through a pipe, refuses anything but one folder
-`unilens-<version>-<platform>/` of plain files and folders with the executable in it, runs `unilens version`, writes
-the marker and moves the build into `builds/`. Then it removes the builds other than this one and the newest previous
-one, unless `ps` shows a process running from them; without `ps` it removes nothing.
+**The download** runs in a worker process detached in a session of its own, so neither a session that stops waiting nor
+a kill of the command's process group stops it. The worker holds the folder `lock` in the data folder, so sessions that
+start together download once; a lock whose owner has died, or is older than 30 minutes, is taken over, also by a command
+that waits on it, and the download starts again from the beginning. The worker needs about 300 MB free there. It fetches
+`SHA256SUMS` and the archive with curl (retries only within the first minute; an attempt takes at most 2 minutes for
+`SHA256SUMS` and 25 for the archive, so it ends before its lock counts as old; it gives up when slower than 1 KB/s for a
+minute), checks the hash, tests and lists the archive, unpacks it through a pipe, refuses anything but one folder
+`unilens-<version>-<platform>/` of plain files and folders with the executable in it, runs `unilens version`, writes the
+marker and moves the build into `builds/`. Then it removes the builds other than this one and the newest previous one,
+unless `ps` shows a process running from them; without `ps` it removes nothing.
 
-**How long a command waits** for the download:
+**How long a command waits** for the download, counted from the launcher's start:
 
 - the MCP server (`unilens mcp`) waits `MCP_TIMEOUT`/1000 − 22 seconds, at least 0 and at most 60, which is 8 seconds
   with Claude Code's default `MCP_TIMEOUT` of 30,000 ms: Claude Code waits `MCP_TIMEOUT` for a server to start, and the
@@ -131,11 +142,13 @@ one, unless `ps` shows a process running from them; without `ps` it removes noth
 - the hook never waits and never downloads.
 
 **Failures** are recorded in `last-failure` with a fixed phrase as the reason; no text from the network reaches a
-message. A network failure (offline, a refused connection, an HTTP error, a version not published yet, a TLS error)
-is tried again at the next start. A download that turned out unusable (a hash that does not match, an archive that
-does not unpack or holds more than the build, no build for the platform, a build that does not run or reports another
-version) is not downloaded again automatically for an hour; a new plugin version, or `unilens launcher fetch`, tries
-at once.
+message, and a release URL is shown without the user name, password, query and fragment it may hold. A network
+failure (offline, a refused connection, an HTTP error, a version not published yet, a TLS error) is tried again at the
+next start. A download that turned out unusable (a hash that does not match, an archive that does not unpack or holds
+more than the build, no build for the platform, a build that does not run or reports another version) is not
+downloaded again automatically for an hour; a new plugin version, or `unilens launcher fetch`, tries at once. Every
+try downloads the files again from the beginning. When the build cannot run here (no build for the platform, or one
+that does not run or reports another version), the messages point to a build of your own instead of another try.
 
 **Without an executable**, a hook exits 0 and says nothing, so it never stands in the way of an edit. Any other
 command writes one line `unilens: <problem>` on standard error; `mcp` then serves as a stand-in MCP server, and every
@@ -144,8 +157,8 @@ this session (its build is downloading, could not be installed and why, or anoth
 grep and Read meanwhile. `tools/list` gets one tool, `workspace_status`, whose answer is the state when it is called:
 still downloading (with the megabytes received so far), downloaded (reconnect `plugin:unilens:unilens` in `/mcp` or
 start a new session), failed with the reason, or the problem. `ping` gets an empty result, any other request an
-error. The launcher does not simply fail, because Claude Code skips a plugin's server in every project for 15 minutes
-after it once closed before answering, even when the cause is gone in the meantime.
+error, and a batch one error. The launcher does not simply fail, because Claude Code skips a plugin's server in every
+project for 15 minutes after it once closed before answering, even when the cause is gone in the meantime.
 
 **`unilens launcher`** prints the plugin's version and folder, the platform, the executable that runs and its source
 (`UNILENS_BIN`, `~/.unilens/bin`, `PATH`, `release build`, `previous release build` or `none`), the release URL, the
@@ -155,15 +168,17 @@ the hour after an unusable download, and waits up to 100 seconds. Its exit code 
 when the download failed or is still running (it continues in the background), and 2 when no release build applies
 here: a build of your own runs, the platform has none, downloads are turned off, there is no data folder, or the
 release URL is not valid. In Claude's shell `unilens` is the launcher, so both work there; the Unilens executable
-has no command of that name.
+has no command of that name. When a folder of yours that comes earlier on `PATH` holds a `unilens`, such as
+`~/.unilens/bin` or a link to it, `unilens` there is your executable: run the launcher by its path instead, for
+example `sh ~/.claude/plugins/cache/unilens/unilens/<version>/bin/unilens launcher`.
 
 | Variable | Effect |
 |---|---|
 | `UNILENS_BIN` | The executable to run; nothing else is tried. |
 | `UNILENS_USE_RELEASE=1` | Skips `~/.unilens/bin` and `PATH`. |
 | `UNILENS_DOWNLOAD=0` | Never download. An installed release build, or a previous one, still runs. |
-| `UNILENS_RELEASE_URL` | Replaces `<repository>/releases/download`: `https://…`, `file://…` (a folder with `v<version>/` in it), or `http://` to `127.0.0.1`, `localhost` or `[::1]`. |
-| `UNILENS_RID` | The platform of the release build, instead of the detected one, for example `osx-x64` for the Intel build under Rosetta. |
+| `UNILENS_RELEASE_URL` | Replaces `<repository>/releases/download`: `https://…`, `file://…` (a folder with `v<version>/` in it), or `http://` to `127.0.0.1`, `localhost` or `[::1]`. Redirects may lead only to `https://`. Messages show it without a user name, password, query or fragment. |
+| `UNILENS_RID` | The platform of the release build, instead of the detected one, for example `osx-x64` for the Intel build under Rosetta, or `linux-x64` where the detection takes glibc for musl. |
 | `CLAUDE_PLUGIN_DATA` | Set by Claude Code for the server and the hook: the data folder. |
 | `MCP_TIMEOUT` | Claude Code's start limit for a server, in milliseconds. When the launcher sees it, the server's wait follows from it; unset, the wait is 8 seconds. |
 
@@ -213,9 +228,9 @@ takes effect in the next session or after `/reload-plugins`, without reinstallin
 under `~/.claude/plugins/cache/` at install, and a marketplace served from git loads that copy: there a change reaches
 users only when `version` in `.claude-plugin/plugin.json` changes. Keep that version equal to the Unilens version in
 `Directory.Build.props`. It also names the release the launcher downloads, so a version change ships only through a
-release ([Packaging and releases](../docs/development.md#packaging-and-releases)): the tag first, `main` after a green
-Release run. A new install takes the plugin files of `main` with the version they name, so a change in `plugin/` that
-needs a newer executable goes into the release commit, together with the version change.
+release ([Packaging and releases](../docs/development.md#packaging-and-releases)): the tag first, `master` after a
+green Release run. A new install takes the plugin files of `master` with the version they name, so a change in
+`plugin/` that needs a newer executable goes into the release commit, together with the version change.
 
 Test a change of the launcher with `scripts/test-launcher.sh /bin/sh` and `scripts/test-launcher.sh /bin/dash`. Check
 the manifests with `claude plugin validate ./plugin --strict` and `claude plugin validate . --strict` from the
