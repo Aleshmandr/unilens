@@ -14,11 +14,13 @@ public sealed class InFlightRequestsTests
     public async Task DrainWaitsForTheAnswersInFlightAndTakesNoNewRequests()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         int laterCalls = 0;
         McpServerTool slow = McpServerTool.Create(
             async () =>
             {
+                started.SetResult();
                 await release.Task.ConfigureAwait(false);
                 return "written";
             },
@@ -47,10 +49,9 @@ public sealed class InFlightRequestsTests
             cancellationToken: cancellationToken);
 
         Task<CallToolResult> slowCall = client.CallToolAsync("slow", cancellationToken: cancellationToken).AsTask();
-        while (requests.IsEmpty)
-        {
-            await Task.Delay(10, cancellationToken);
-        }
+        // Not until requests.IsEmpty turns false: the initialize request stays tracked for a moment after its answer has
+        // reached the client, and a drain begun then would turn the slow call away.
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
 
         Task<bool> drain = requests.DrainAsync(TimeSpan.FromSeconds(10));
         Task<CallToolResult> laterCall = client.CallToolAsync("later", cancellationToken: cancellationToken).AsTask();
