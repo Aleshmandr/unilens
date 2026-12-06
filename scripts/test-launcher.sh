@@ -1091,6 +1091,8 @@ check 'an empty bin: mcp gives the stand-in after its 8 s budget' within "$(cat 
 check 'it says so' has "$c/empty.sum" \
     'not available in this session: ~/.unilens/bin holds no complete Unilens build; rerun scripts/install.sh'
 check 'MCP_TIMEOUT 10000 leaves mcp no time to wait' within "$(cat "$c/both.elapsed")" 0 2
+# The quoted ~/.unilens/bin is the launcher's text for the user.
+# shellcheck disable=SC2088
 check 'it names both folders' has "$c/both.sum" \
     '~/.unilens/bin holds no complete Unilens build, and ~/.unilens/bin.old is left from an unfinished scripts/install.sh'
 check 'only bin.old: exit 127 after about 10 s' within "$(cut -d ' ' -f 2 "$c/oldonly.status")" 9 13
