@@ -1,0 +1,293 @@
+using System.Text;
+using System.Text.Unicode;
+using Microsoft.CodeAnalysis.Text;
+
+namespace Unilens.Workspace;
+
+/// <summary>A text file read from disk with the stamp it had.</summary>
+internal sealed record LoadedText(SourceText Text, FileStamp Stamp);
+
+/// <summary>How a file is written: line ending, final newline and byte order mark.</summary>
+/// <param name="LineEnding">The line break to use: <c>"\n"</c>, <c>"\r\n"</c> or <c>"\r"</c>.</param>
+/// <param name="FinalNewline">True to end with a line break, false to end without one, <c>null</c> to leave as is.</param>
+/// <param name="Encoding">The encoding, including whether it writes a byte order mark.</param>
+public sealed record TextFileFormat(string LineEnding, bool? FinalNewline, Encoding Encoding);
+
+/// <summary>Reads and writes source files, keeping their encoding, byte order mark and line endings.</summary>
+public static class TextFiles
+{
+    /// <summary>UTF-8 without a byte order mark.</summary>
+    public static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
+    /// <summary>UTF-8 with a byte order mark.</summary>
+    public static readonly Encoding Utf8WithBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: true);
+
+    /// <summary>
+    /// The encoding of a file without a byte order mark that is not valid UTF-8 (a legacy code page such as
+    /// Windows-1251 or 1252). Latin-1 maps every byte to one character and back, so the bytes an edit does not touch
+    /// are written back unchanged; a character it cannot hold fails the write instead of turning into <c>?</c>.
+    /// </summary>
+    public static readonly Encoding LegacySingleByte = Encoding.GetEncoding(
+        "iso-8859-1",
+        EncoderFallback.ExceptionFallback,
+        DecoderFallback.ExceptionFallback);
+
+    /// <summary>Reads a file as <see cref="SourceText"/>, detecting the encoding from its byte order mark.</summary>
+    internal static LoadedText? TryRead(string path)
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                FileStamp? stamp = FileStamp.TryGet(path);
+                if (stamp is null)
+                {
+                    return null;
+                }
+
+                byte[] bytes = File.ReadAllBytes(path);
+                Encoding encoding = DetectEncoding(bytes);
+                SourceText text = SourceText.From(bytes, bytes.Length, encoding, SourceHashAlgorithm.Sha256);
+                return new LoadedText(text, stamp.Value with { Length = bytes.Length });
+            }
+            catch (FileNotFoundException)
+            {
+                return null;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return null;
+            }
+            catch (IOException) when (attempt < 2)
+            {
+                // Another process is writing the file; try again shortly.
+                Thread.Sleep(20);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The encoding of a file's bytes: from its byte order mark, otherwise UTF-8 without one when the bytes are valid
+    /// UTF-8, otherwise <see cref="LegacySingleByte"/>.
+    /// </summary>
+    public static Encoding DetectEncoding(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]))
+        {
+            return Utf8WithBom;
+        }
+
+        if (bytes.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xFE]))
+        {
+            return Encoding.Unicode;
+        }
+
+        if (bytes.StartsWith((ReadOnlySpan<byte>)[0xFE, 0xFF]))
+        {
+            return Encoding.BigEndianUnicode;
+        }
+
+        // Decoding invalid UTF-8 would replace the bytes with U+FFFD, and writing the file would then lose them.
+        return Utf8.IsValid(bytes) ? Utf8NoBom : LegacySingleByte;
+    }
+
+    /// <summary>The most frequent line ending in <paramref name="text"/>, or <c>null</c> when it has none.</summary>
+    public static string? GetDominantLineEnding(string text)
+    {
+        int crlf = 0;
+        int lf = 0;
+        int cr = 0;
+        for (int index = 0; index < text.Length; index++)
+        {
+            if (text[index] == '\r')
+            {
+                if (index + 1 < text.Length && text[index + 1] == '\n')
+                {
+                    crlf++;
+                    index++;
+                }
+                else
+                {
+                    cr++;
+                }
+            }
+            else if (text[index] == '\n')
+            {
+                lf++;
+            }
+        }
+
+        if (crlf == 0 && lf == 0 && cr == 0)
+        {
+            return null;
+        }
+
+        return crlf >= lf && crlf >= cr ? "\r\n" : lf >= cr ? "\n" : "\r";
+    }
+
+    /// <summary>Whether the text ends with a line break.</summary>
+    public static bool EndsWithLineBreak(string text) => text.Length > 0 && text[^1] is '\n' or '\r';
+
+    /// <summary>Converts every line break to the format's line ending and applies the final newline rule.</summary>
+    public static string Normalize(string text, TextFileFormat format)
+    {
+        StringBuilder builder = new(text.Length + 64);
+        for (int index = 0; index < text.Length; index++)
+        {
+            char character = text[index];
+            if (character == '\r')
+            {
+                if (index + 1 < text.Length && text[index + 1] == '\n')
+                {
+                    index++;
+                }
+
+                builder.Append(format.LineEnding);
+            }
+            else if (character == '\n')
+            {
+                builder.Append(format.LineEnding);
+            }
+            else
+            {
+                builder.Append(character);
+            }
+        }
+
+        string result = builder.ToString();
+        if (format.FinalNewline == true && result.Length > 0 && !EndsWithLineBreak(result))
+        {
+            result += format.LineEnding;
+        }
+        else if (format.FinalNewline == false)
+        {
+            result = result.TrimEnd('\r', '\n');
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Decides how to write a file. An existing file keeps its byte order mark, its dominant line ending and its final
+    /// newline unless <c>.editorconfig</c> sets <c>end_of_line</c> or <c>insert_final_newline</c>. A new file follows
+    /// <c>.editorconfig</c> (<c>charset</c> too) and otherwise uses the line endings of <paramref name="text"/>.
+    /// </summary>
+    public static TextFileFormat GetFormat(string path, string text, IReadOnlyDictionary<string, string> editorConfig)
+    {
+        string? existing = null;
+        Encoding? encoding = null;
+        try
+        {
+            if (File.Exists(path))
+            {
+                byte[] bytes = File.ReadAllBytes(path);
+                encoding = DetectEncoding(bytes);
+                existing = encoding.GetString(bytes, encoding.GetPreamble().Length, bytes.Length - encoding.GetPreamble().Length);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            existing = null;
+        }
+
+        encoding ??= editorConfig.GetValueOrDefault("charset") switch
+        {
+            "utf-8-bom" => Utf8WithBom,
+            "utf-16le" => Encoding.Unicode,
+            "utf-16be" => Encoding.BigEndianUnicode,
+            _ => Utf8NoBom,
+        };
+
+        string lineEnding = editorConfig.GetValueOrDefault("end_of_line") switch
+        {
+            "lf" => "\n",
+            "crlf" => "\r\n",
+            "cr" => "\r",
+            _ => (existing is not null ? GetDominantLineEnding(existing) : null) ?? GetDominantLineEnding(text) ?? Environment.NewLine,
+        };
+
+        bool? finalNewline = editorConfig.GetValueOrDefault("insert_final_newline") switch
+        {
+            "true" => true,
+            "false" => false,
+            _ => existing is not null && existing.Length > 0 ? EndsWithLineBreak(existing) : null,
+        };
+
+        return new TextFileFormat(lineEnding, finalNewline, encoding);
+    }
+
+    /// <summary>
+    /// Writes <paramref name="text"/> with <paramref name="encoding"/>, creating the folder when needed. The bytes go to
+    /// a temporary file next to the target that then replaces it, so a failure (a full disk) never leaves a truncated
+    /// file. A file that may not be written (read-only, locked) fails as a direct write would, and a symbolic link keeps
+    /// pointing at its target, which is the file replaced.
+    /// </summary>
+    public static void Write(string path, string text, Encoding encoding)
+    {
+        // Encode before touching the disk: a character the encoding cannot hold fails here.
+        byte[] preamble = encoding.GetPreamble();
+        byte[] body = encoding.GetBytes(text);
+        FileInfo info = new(path);
+        string target = info.Exists && info.LinkTarget is not null
+            ? info.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? path
+            : path;
+        string directory = Path.GetDirectoryName(Path.GetFullPath(target))!;
+        Directory.CreateDirectory(directory);
+        bool exists = File.Exists(target);
+        if (exists)
+        {
+            // Opening for writing checks permissions and locks exactly as a direct write would, without truncating.
+            new FileStream(target, FileMode.Open, FileAccess.Write, FileShare.ReadWrite).Dispose();
+        }
+
+        // A hidden name ending in '~': Unity and the workspace ignore it.
+        string temporary = Path.Combine(directory, $".{Path.GetFileName(target)}.{Guid.NewGuid():N}.unilens~");
+        try
+        {
+            using (FileStream stream = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(preamble);
+                stream.Write(body);
+            }
+
+            if (exists && !OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(temporary, File.GetUnixFileMode(target));
+            }
+
+            try
+            {
+                File.Move(temporary, target, overwrite: exists);
+            }
+            catch (IOException) when (exists && OperatingSystem.IsWindows())
+            {
+                // Another process holds the file without sharing its deletion; write it in place as an editor would.
+                using FileStream stream = new(target, FileMode.Create, FileAccess.Write, FileShare.Read);
+                stream.Write(preamble);
+                stream.Write(body);
+            }
+        }
+        finally
+        {
+            TryDelete(temporary);
+        }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // A leftover temporary file is hidden from Unity and harmless.
+        }
+    }
+}

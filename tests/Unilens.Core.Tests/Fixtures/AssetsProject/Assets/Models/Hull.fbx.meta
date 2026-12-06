@@ -1,0 +1,11 @@
+fileFormatVersion: 2
+guid: b0000000000000000000000000000008
+ModelImporter:
+  serializedVersion: 22200
+  externalObjects:
+  - first:
+      type: UnityEngine:Material
+      assembly: UnityEngine.CoreModule
+      name: Steel
+    second: {fileID: 2100000, guid: b0000000000000000000000000000006, type: 2}
+  userData: 

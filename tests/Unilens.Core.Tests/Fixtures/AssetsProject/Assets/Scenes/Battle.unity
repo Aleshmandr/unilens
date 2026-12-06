@@ -1,0 +1,60 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &100
+GameObject:
+  m_Component:
+  - component: {fileID: 400}
+  m_Name: World
+--- !u!4 &400
+Transform:
+  m_GameObject: {fileID: 100}
+  m_Children:
+  - {fileID: 401}
+  - {fileID: 402}
+  m_Father: {fileID: 0}
+--- !u!1 &101
+GameObject:
+  m_Component:
+  - component: {fileID: 401}
+  m_Name: Spawn
+--- !u!4 &401
+Transform:
+  m_GameObject: {fileID: 101}
+  m_Children: []
+  m_Father: {fileID: 400}
+--- !u!1 &102
+GameObject:
+  m_Component:
+  - component: {fileID: 402}
+  - component: {fileID: 11400300}
+  m_Name: Drone
+--- !u!4 &402
+Transform:
+  m_GameObject: {fileID: 102}
+  m_Children: []
+  m_Father: {fileID: 400}
+--- !u!114 &11400300
+MonoBehaviour:
+  m_GameObject: {fileID: 102}
+  m_Enabled: 1
+  m_Script: {fileID: 11500000, guid: a0000000000000000000000000000004, type: 3}
+  m_Name: 
+  armor: 4
+--- !u!1001 &600
+PrefabInstance:
+  m_ObjectHideFlags: 0
+  serializedVersion: 2
+  m_Modification:
+    serializedVersion: 3
+    m_TransformParent: {fileID: 401}
+    m_Modifications:
+    - target: {fileID: 4192, guid: b0000000000000000000000000000002, type: 3}
+      propertyPath: m_Name
+      value: Heavy One
+      objectReference: {fileID: 0}
+    - target: {fileID: 8800, guid: b0000000000000000000000000000002, type: 3}
+      propertyPath: rotationSpeed
+      value: 12
+      objectReference: {fileID: 0}
+    m_RemovedComponents: []
+  m_SourcePrefab: {fileID: 100100000, guid: b0000000000000000000000000000002, type: 3}

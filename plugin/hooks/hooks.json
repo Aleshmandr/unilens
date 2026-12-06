@@ -1,0 +1,17 @@
+{
+  "description": "Reports compiler errors and warnings of a C# file in a Unity project, and errors it causes in the files that use it, right after Claude edits it. Silent when the file is clean, outside Unity projects, and while no Unilens daemon runs for the project.",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/bin/unilens\" hook claude-post-tool-use",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

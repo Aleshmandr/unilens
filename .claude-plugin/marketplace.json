@@ -1,0 +1,13 @@
+{
+  "name": "unilens",
+  "description": "Unilens, Roslyn code intelligence for Unity projects, as a Claude Code plugin.",
+  "owner": { "name": "Unilens contributors" },
+  "plugins": [
+    {
+      "name": "unilens",
+      "source": "./plugin",
+      "description": "Exact C# navigation, compiler diagnostics after every edit, Unity-aware rename and safe delete, and the scenes, prefabs and assets that use a script, in every Unity project.",
+      "category": "development"
+    }
+  ]
+}

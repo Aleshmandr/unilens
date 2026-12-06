@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>unilens</AssemblyName>
+    <RootNamespace>Unilens</RootNamespace>
+    <Description>Unilens command line: MCP proxy, per-project daemon and Claude Code hook.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Unilens.Core\Unilens.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The proxy and daemon-client tests run them against a fake daemon socket. -->
+    <InternalsVisibleTo Include="Unilens.Core.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <PackageReference Include="System.CommandLine" />
+  </ItemGroup>
+  <!-- Analyzers that Unilens applies to the Unity projects it analyses. They are not applied to Unilens itself. -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Unity.Analyzers" GeneratePathProperty="true" ExcludeAssets="all" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.CodeStyle" GeneratePathProperty="true" ExcludeAssets="all" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="$(PkgMicrosoft_Unity_Analyzers)/analyzers/dotnet/cs/*.dll" Link="analyzers/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(PkgMicrosoft_CodeAnalysis_CSharp_CodeStyle)/analyzers/dotnet/cs/*.dll" Link="analyzers/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+</Project>

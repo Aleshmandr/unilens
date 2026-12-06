@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.dll binary
+*.png binary
+# Test fixtures keep their bytes exactly: line endings and byte order marks are under test.
+tests/**/Fixtures/** -text

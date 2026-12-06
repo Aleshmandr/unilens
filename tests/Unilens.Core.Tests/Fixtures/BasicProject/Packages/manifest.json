@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "com.example.tools": "1.0.0",
+    "com.example.unused": "1.0.0"
+  }
+}

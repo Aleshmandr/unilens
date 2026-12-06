@@ -1,0 +1,916 @@
+#!/bin/sh
+# Runs the Unilens executable for the Claude Code plugin: `unilens mcp` (the MCP server), `unilens hook ...` (the edit
+# hook), and any other command when Claude runs `unilens` in its Bash tool, whose PATH has the plugin's bin/ folder.
+#
+# The executable is the first of: $UNILENS_BIN; the default install, ~/.unilens/bin/unilens (while scripts/install.sh
+# replaces that folder, it waits up to 10 seconds for it); `unilens` on PATH, never this script; the release build of
+# this plugin's version in the plugin's data folder; a download of that build from the GitHub release of the version,
+# checked against the release's SHA256SUMS; the newest other release build in the data folder. UNILENS_USE_RELEASE=1
+# skips ~/.unilens/bin and PATH, UNILENS_DOWNLOAD=0 turns downloads off, and UNILENS_RELEASE_URL replaces
+# <repository>/releases/download (https://, file://, or http:// to this computer). The executable replaces this script
+# (exec), so standard input and output, the MCP messages, pass through untouched; the script itself writes to standard
+# output only as the stand-in server below and for `unilens launcher`.
+#
+# A download runs in a detached worker (`__fetch-worker`) that holds the folder `lock` in the data folder. `mcp` waits
+# for it MCP_TIMEOUT/1000 - 22 seconds (8 by default), so the proxy's 20-second first connect still fits Claude Code's
+# start limit; other commands wait up to 100 seconds, or as long as `mcp` when an older release build can run instead;
+# a hook never waits and never downloads.
+#
+# Without an executable a hook exits with 0 and says nothing, so it never stands in the way of an edit. `mcp` writes one
+# line on standard error and then serves as a stand-in MCP server whose instructions and workspace_status tool say
+# what is wrong or how far the download is: Claude Code skips a plugin's server in every project for 15 minutes after
+# it once closed before answering, also after the install is fixed. Any other command writes the line on standard
+# error and exits with 127. `unilens launcher` shows which executable runs and the state of the download, and
+# `unilens launcher fetch` downloads now; the executable never defines these commands.
+
+self=$0
+case $self in
+    /*) ;;
+    *) self=$(pwd)/$self ;;
+esac
+unilens=
+source_name=
+problem=
+write_problem=
+release_live=
+setup_done=
+may_start=
+
+# test -ef is in bash, dash, ash, ksh and zsh, and in POSIX.1-2024.
+# shellcheck disable=SC3013
+usable() {
+    [ -f "$1" ] && [ -x "$1" ] && ! [ "$1" -ef "$self" ]
+}
+
+# The value of a string or number member of a JSON-RPC message (the last one of that name on the line).
+member() {
+    printf '%s\n' "$2" | sed -n -E 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*("[^"]*"|[0-9]+).*/\1/p'
+}
+
+# Text as the inside of a JSON string: control characters dropped or escaped, lines joined with \n.
+json_escape() {
+    printf '%s' "$1" | tr '\t\r' '  ' | tr -d '\000-\010\013-\037' | sed 's/\\/\\\\/g; s/"/\\"/g' |
+        awk 'NR > 1 { printf "%s", "\\n" } { printf "%s", $0 }'
+}
+
+now() {
+    date +%s
+}
+
+is_version() {
+    case $1 in
+        *[!0-9.]* | .* | *. | *..* | *.*.*.*) return 1 ;;
+        *.*.*) return 0 ;;
+    esac
+    return 1
+}
+
+# The value of the first "<key>": "<string>" in the plugin manifest.
+manifest_string() {
+    sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$root/.claude-plugin/plugin.json" 2> /dev/null |
+        head -n 1
+}
+
+# The runtime identifier of a release build for this computer, or nothing.
+detect_rid() {
+    rid=${UNILENS_RID:-}
+    if [ -n "$rid" ]; then
+        return
+    fi
+    case $(uname -s 2> /dev/null) in
+        Darwin) os=osx ;;
+        Linux)
+            os=linux
+            for loader in /lib/ld-musl-*; do
+                if [ -e "$loader" ]; then
+                    os=linux-musl
+                fi
+            done
+            ;;
+        *) return ;;
+    esac
+    case $(uname -m 2> /dev/null) in
+        arm64 | aarch64) arch=arm64 ;;
+        x86_64 | amd64) arch=x64 ;;
+        *) return ;;
+    esac
+    # A shell under Rosetta reports x86_64; the arm64 build runs natively.
+    if [ "$os" = osx ] && [ "$arch" = x64 ] && [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2> /dev/null)" = 1 ]; then
+        arch=arm64
+    fi
+    rid=$os-$arch
+}
+
+platform_label() {
+    case $rid in
+        osx-arm64) echo 'macOS on Apple silicon' ;;
+        osx-x64) echo 'macOS on Intel' ;;
+        linux-x64) echo 'Linux on x64' ;;
+        linux-arm64) echo 'Linux on Arm64' ;;
+        linux-musl-x64) echo 'Linux with musl on x64' ;;
+        linux-musl-arm64) echo 'Linux with musl on Arm64' ;;
+        *) printf '%s\n' "$rid" ;;
+    esac
+}
+
+# The plugin's data folder: CLAUDE_PLUGIN_DATA, else derived from the path of an installed plugin copy
+# (<plugins>/cache/<marketplace>/<plugin>/<version>/bin/unilens has <plugins>/data/<plugin>-<marketplace>), as in
+# Claude's Bash tool, which does not set CLAUDE_PLUGIN_DATA.
+detect_data() {
+    data=${CLAUDE_PLUGIN_DATA:-}
+    if [ -z "$data" ]; then
+        case $self in
+            */cache/*/*/*/bin/unilens)
+                plugin_dir=${self%/*/bin/unilens}
+                market_dir=${plugin_dir%/*}
+                plugins_root=${market_dir%/cache/*}
+                case ${market_dir#"$plugins_root"/cache/} in
+                    */*) ;;
+                    *)
+                        id=$(printf '%s@%s' "${plugin_dir##*/}" "${market_dir##*/}" | tr -c 'A-Za-z0-9_-' '-')
+                        data=$plugins_root/data/$id
+                        ;;
+                esac
+                ;;
+        esac
+    fi
+    case $data in
+        '' | /*) ;;
+        *) data=$(pwd)/$data ;;
+    esac
+}
+
+# Where releases are downloaded from, and the only protocol curl may use for it.
+detect_base() {
+    base=
+    proto=
+    if [ -n "${UNILENS_RELEASE_URL:-}" ]; then
+        candidate=${UNILENS_RELEASE_URL%/}
+        case $candidate in
+            https://?*) proto=https ;;
+            file://?*) proto=file ;;
+            http://?*)
+                authority=${candidate#http://}
+                authority=${authority%%/*}
+                case $authority in
+                    127.0.0.1 | 127.0.0.1:*) port=${authority#127.0.0.1} ;;
+                    localhost | localhost:*) port=${authority#localhost} ;;
+                    '[::1]' | '[::1]':*) port=${authority#'[::1]'} ;;
+                    *) port=x ;;
+                esac
+                case $port in
+                    '') proto=http ;;
+                    : | :*[!0-9]*) ;;
+                    :*) proto=http ;;
+                esac
+                ;;
+        esac
+        if [ -n "$proto" ]; then
+            base=$candidate
+        fi
+    else
+        case $repository in
+            https://?*)
+                base=${repository%/}/releases/download
+                proto=https
+                ;;
+        esac
+    fi
+}
+
+release_setup() {
+    if [ -n "$setup_done" ]; then
+        return
+    fi
+    setup_done=1
+    root=${self%/*}/..
+    version=$(manifest_string version)
+    repository=$(manifest_string repository)
+    detect_rid
+    detect_data
+    detect_base
+    name=unilens-$version-$rid
+    asset=$name.tar.gz
+    build=$data/builds/$name
+}
+
+# Whether the release path applies here; otherwise $problem says why not.
+release_validate() {
+    if [ -z "$rid" ]; then
+        problem="there is no Unilens release build for $(uname -s 2> /dev/null) $(uname -m 2> /dev/null) yet; build it with scripts/install.sh from the Unilens repository and set UNILENS_BIN"
+    elif [ -z "$data" ]; then
+        problem="the plugin's data folder is unknown here (CLAUDE_PLUGIN_DATA is not set); run unilens from a Claude Code session or set UNILENS_BIN"
+    elif ! is_version "$version"; then
+        problem="this plugin copy (version ${version:-unknown}) has no release build"
+    elif [ -z "$base" ]; then
+        if [ -n "${UNILENS_RELEASE_URL:-}" ]; then
+            problem='UNILENS_RELEASE_URL must start with https://, file://, or http:// to this computer'
+        else
+            problem="this plugin copy (version $version) has no release build"
+        fi
+    else
+        return 0
+    fi
+    return 1
+}
+
+downloads_off() {
+    [ "${UNILENS_DOWNLOAD:-}" = 0 ]
+}
+
+installed() {
+    [ -f "$build/.unilens-download" ] && usable "$build/unilens"
+}
+
+# Steps 1-3 of the lookup, a build of the user's own. $1: seconds to wait for a complete ~/.unilens/bin. The quoted
+# ~/.unilens/bin is text for the user.
+# shellcheck disable=SC2088
+find_own() {
+    if [ -n "${UNILENS_BIN:-}" ]; then
+        if usable "$UNILENS_BIN"; then
+            unilens=$UNILENS_BIN
+            source_name=UNILENS_BIN
+        else
+            problem="UNILENS_BIN is $UNILENS_BIN, which is not the unilens executable"
+        fi
+        return
+    fi
+    if [ "${UNILENS_USE_RELEASE:-}" = 1 ]; then
+        return
+    fi
+    if [ -n "${HOME:-}" ]; then
+        home_bin=$HOME/.unilens/bin
+        # scripts/install.sh moves the folder to bin.old, copies the new build into bin, writes the marker and then
+        # removes bin.old; never download a release build in the meantime.
+        if [ -d "$home_bin" ] || [ -d "$home_bin.old" ]; then
+            waited=0
+            while ! home_build_ready; do
+                if [ "$waited" -ge "$1" ]; then
+                    problem='~/.unilens/bin holds no complete Unilens build; rerun scripts/install.sh from the Unilens repository or delete that folder'
+                    break
+                fi
+                sleep 1
+                waited=$((waited + 1))
+            done
+            if [ -z "$problem" ]; then
+                unilens=$home_bin/unilens
+                source_name='~/.unilens/bin'
+                return
+            fi
+        fi
+    fi
+    if [ -z "${UNILENS_LAUNCHER:-}" ]; then
+        # A launcher started by another launcher (two copies of the plugin on PATH) does not search PATH again.
+        saved_ifs=$IFS
+        IFS=:
+        set -f
+        for folder in $PATH; do
+            if [ -n "$folder" ] && usable "$folder/unilens"; then
+                unilens=$folder/unilens
+                source_name=PATH
+                problem=
+                break
+            fi
+        done
+        set +f
+        IFS=$saved_ifs
+    fi
+}
+
+home_build_ready() {
+    usable "$home_bin/unilens" && { ! [ -d "$home_bin.old" ] || [ -e "$home_bin/.unilens-install" ]; }
+}
+
+# The newest release build other than this version's, by version: its version, or nothing.
+newest_other() {
+    for found in "$data"/builds/unilens-*-"$rid"; do
+        if [ -f "$found/.unilens-download" ] && usable "$found/unilens"; then
+            found_version=${found##*/unilens-}
+            found_version=${found_version%-"$rid"}
+            if is_version "$found_version" && [ "$found_version" != "$version" ]; then
+                printf '%s\n' "$found_version"
+            fi
+        fi
+    done | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1
+}
+
+lock_stale() {
+    if { read -r lock_pid lock_started < "$data/lock/owner"; } 2> /dev/null && [ -n "$lock_pid" ]; then
+        case $lock_pid$lock_started in
+            *[!0-9]*) return 0 ;;
+        esac
+        if ! kill -0 "$lock_pid" 2> /dev/null; then
+            return 0
+        fi
+        [ $(($(now) - ${lock_started:-0})) -gt 1800 ]
+        return
+    fi
+    # A lock without its owner line is being taken right now, unless it is minutes old.
+    [ -n "$(find "$data/lock" -prune -mmin +2 2> /dev/null)" ]
+}
+
+# Takes the lock and starts the worker, unless a live worker holds the lock.
+start_worker() {
+    if ! mkdir -p "$data" 2> /dev/null; then
+        write_problem="cannot create the plugin's data folder $data"
+        return
+    fi
+    if [ -d "$data/lock" ]; then
+        if ! lock_stale; then
+            return
+        fi
+        mv "$data/lock" "$data/lock.stale.$$" 2> /dev/null && rm -rf "$data/lock.stale.$$"
+    fi
+    if mkdir "$data/lock" 2> /dev/null; then
+        { printf '%s %s\n' "$$" "$(now)" > "$data/lock/owner"; } 2> /dev/null
+        # Detached, with the MCP pipes closed, so it outlives this process and Claude Code never waits for it.
+        if command -v setsid > /dev/null 2>&1; then
+            CLAUDE_PLUGIN_DATA=$data setsid nohup /bin/sh "$self" __fetch-worker < /dev/null > /dev/null 2>&1 &
+        else
+            CLAUDE_PLUGIN_DATA=$data nohup /bin/sh "$self" __fetch-worker < /dev/null > /dev/null 2>&1 &
+        fi
+    else
+        write_problem="cannot write to the plugin's data folder $data"
+    fi
+}
+
+# Waits up to $1 seconds for this version's build while a worker holds the lock; takes over a dead worker's lock when
+# downloads may start.
+wait_for_build() {
+    waited=0
+    while ! installed; do
+        if ! [ -d "$data/lock" ]; then
+            installed
+            return
+        fi
+        if lock_stale; then
+            if [ -z "$may_start" ]; then
+                return 1
+            fi
+            start_worker
+        fi
+        if [ "$waited" -ge "$1" ]; then
+            return 1
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+}
+
+read_failure() {
+    { read -r failure_time failure_key failure_class failure_reason < "$data/last-failure"; } 2> /dev/null &&
+        case $failure_time in
+            '' | *[!0-9]*) false ;;
+        esac
+}
+
+# An automatic start waits an hour after a build of this version turned out unusable; network failures cost nothing.
+cooling_down() {
+    read_failure && [ "$failure_key" = "$version-$rid" ] && [ "$failure_class" = unusable ] &&
+        [ $(($(now) - failure_time)) -ge 0 ] && [ $(($(now) - failure_time)) -lt 3600 ]
+}
+
+age_text() {
+    age=$(($(now) - failure_time))
+    if [ "$age" -lt 0 ]; then
+        age=0
+    fi
+    if [ "$age" -lt 60 ]; then
+        echo "$age s"
+    elif [ "$age" -lt 3600 ]; then
+        echo "$((age / 60)) min"
+    elif [ "$age" -lt 172800 ]; then
+        echo "$((age / 3600)) h"
+    else
+        echo "$((age / 86400)) days"
+    fi
+}
+
+downloaded_mb() {
+    state_mb=0
+    for partial in "$data"/tmp.*/unilens-*.tar.gz; do
+        if [ -f "$partial" ]; then
+            bytes=$({ wc -c < "$partial"; } 2> /dev/null | tr -dc 0-9)
+            if [ -n "$bytes" ] && [ $((bytes / 1048576)) -gt "$state_mb" ]; then
+                state_mb=$((bytes / 1048576))
+            fi
+        fi
+    done
+}
+
+# The state of this version's release build: installed, downloading, failed (a recorded failure of this version), or
+# none.
+release_state() {
+    state=none
+    if installed; then
+        state=installed
+    elif [ -d "$data/lock" ] && ! lock_stale; then
+        state=downloading
+        downloaded_mb
+    elif read_failure && [ "$failure_key" = "$version-$rid" ]; then
+        state=failed
+    fi
+}
+
+# The problem when this version's build is not installed.
+pending_problem() {
+    release_state
+    if [ "$state" = downloading ]; then
+        problem="Unilens $version is still downloading ($state_mb MB so far); it continues in the background"
+    elif downloads_off; then
+        problem='downloads are turned off (UNILENS_DOWNLOAD=0); set UNILENS_BIN or build with scripts/install.sh'
+    elif [ "$state" = failed ]; then
+        problem="Unilens $version could not be installed $(age_text) ago: $failure_reason"
+    elif [ -n "$write_problem" ]; then
+        problem=$write_problem
+    else
+        problem="Unilens $version has not been downloaded yet; \`unilens launcher fetch\` downloads it"
+    fi
+}
+
+# Step 4 of the lookup: the release build of this version, a download of it, or the newest other release build.
+release_lookup() {
+    release_setup
+    if ! release_validate; then
+        return
+    fi
+    release_live=1
+    if installed; then
+        unilens=$build/unilens
+        source_name='release build'
+        return
+    fi
+    if [ "$1" != hook ] && ! downloads_off && ! cooling_down; then
+        may_start=1
+        start_worker
+    fi
+    previous=$(newest_other)
+    if [ "$1" = hook ]; then
+        budget=0
+    elif [ -n "$previous" ] || [ "$1" = mcp ]; then
+        # Claude Code waits MCP_TIMEOUT for a server; the proxy needs up to 20 seconds of it for its first connect.
+        timeout_ms=${MCP_TIMEOUT:-30000}
+        timeout_ms=${timeout_ms#"${timeout_ms%%[!0]*}"}
+        case $timeout_ms in
+            '') timeout_ms=0 ;;
+            *[!0-9]*) timeout_ms=30000 ;;
+            ??????????*) timeout_ms=100000 ;;
+        esac
+        budget=$((timeout_ms / 1000 - 22))
+        if [ "$budget" -lt 0 ]; then
+            budget=0
+        elif [ "$budget" -gt 60 ]; then
+            budget=60
+        fi
+    else
+        # The Bash tool's default timeout is 120 seconds.
+        budget=100
+    fi
+    if wait_for_build "$budget"; then
+        unilens=$build/unilens
+        source_name='release build'
+        return
+    fi
+    if [ -n "$previous" ] && usable "$data/builds/unilens-$previous-$rid/unilens"; then
+        if [ "$1" != hook ]; then
+            printf '%s\n' "unilens: running Unilens $previous until Unilens $version is installed" >&2
+        fi
+        unilens=$data/builds/unilens-$previous-$rid/unilens
+        source_name='previous release build'
+        return
+    fi
+    pending_problem
+    if [ "$state" = installed ]; then
+        unilens=$build/unilens
+        source_name='release build'
+    fi
+}
+
+# The worker: downloads, verifies and installs this version's build, then removes builds nobody needs. It writes
+# nothing on standard output; a failure is recorded in last-failure as "<epoch> <version>-<rid> <class> <reason>".
+fetch_worker() {
+    umask 077
+    release_setup
+    if [ -z "$data" ] || ! mkdir -p "$data" 2> /dev/null; then
+        exit 1
+    fi
+    # The starting launcher holds the lock; run by hand, the worker takes it.
+    mkdir "$data/lock" 2> /dev/null
+    if ! { printf '%s %s\n' "$$" "$(now)" > "$data/lock/owner"; } 2> /dev/null; then
+        exit 1
+    fi
+    tmp=$data/tmp.$$
+    trap worker_exit EXIT
+    trap 'exit 1' HUP INT TERM
+    if ! release_validate || installed; then
+        exit 0
+    fi
+    for leftover in "$data"/tmp.* "$data"/trash.* "$data"/lock.stale.* "$data"/last-failure.*; do
+        leftover_pid=${leftover##*.}
+        case $leftover_pid in
+            '' | *[!0-9]*) continue ;;
+        esac
+        if [ -e "$leftover" ] && [ "$leftover_pid" != $$ ] && ! kill -0 "$leftover_pid" 2> /dev/null; then
+            rm -rf "$leftover"
+        fi
+    done
+    free_kb=$(df -Pk "$data" 2> /dev/null | awk 'NR == 2 { print $4 }')
+    case $free_kb in
+        '' | *[!0-9]*) ;;
+        *)
+            if [ "$free_kb" -lt 307200 ]; then
+                fail network "needs about 300 MB free in $data"
+            fi
+            ;;
+    esac
+    if ! command -v curl > /dev/null 2>&1; then
+        fail network 'curl is needed to download Unilens'
+    fi
+    if ! mkdir "$tmp" 2> /dev/null; then
+        fail network "cannot write to $data"
+    fi
+    download "$base/v$version/SHA256SUMS" "$tmp/SHA256SUMS"
+    expected=$(awk -v asset="$asset" '{ sub(/\r$/, "") }
+        ($2 == asset || $2 == "*" asset) && length($1) == 64 && $1 ~ /^[0-9A-Fa-f]+$/ { print tolower($1); exit }' \
+        "$tmp/SHA256SUMS")
+    if [ -z "$expected" ]; then
+        fail unusable "release v$version has no build for $rid"
+    fi
+    download "$base/v$version/$asset" "$tmp/$asset"
+    actual=$(sha256_of "$tmp/$asset")
+    if [ -z "$actual" ]; then
+        fail network 'sha256sum, shasum or openssl is needed to check the download'
+    fi
+    if [ "$actual" != "$expected" ]; then
+        fail unusable "the download did not match the SHA-256 published with release v$version; it was deleted and not run"
+    fi
+    unpack
+    got=$("$tmp/x/$name/unilens" version < /dev/null 2> /dev/null)
+    code=$?
+    if [ "$code" -ne 0 ]; then
+        fail unusable "the build does not run on this computer (exit code $code)"
+    fi
+    got=$(printf '%s\n' "$got" | head -n 1 | tr -dc 'A-Za-z0-9.+-' | cut -c 1-40)
+    if [ "$got" != "$version" ]; then
+        fail unusable "the build reports version ${got:-nothing}, not $version"
+    fi
+    if ! printf 'version=%s\nrid=%s\nsha256=%s\nurl=%s\ninstalled=%s\n' "$version" "$rid" "$actual" \
+        "$base/v$version/$asset" "$(now)" > "$tmp/x/$name/.unilens-download"; then
+        fail network "cannot write to $data"
+    fi
+    if ! mkdir -p "$data/builds" 2> /dev/null; then
+        fail network "cannot write to $data/builds"
+    fi
+    # A folder of this name that is not a verified build is in the way; nothing runs it.
+    if [ -e "$build" ] && ! installed; then
+        mv "$build" "$data/trash.$$" 2> /dev/null && rm -rf "$data/trash.$$"
+    fi
+    # Moving into the parent fails rather than nesting when another worker installed the build first.
+    if ! mv "$tmp/x/$name" "$data/builds/" 2> /dev/null && ! installed; then
+        fail unusable "could not move the build into $data/builds"
+    fi
+    rm -f "$data/last-failure"
+    remove_unused_builds
+    exit 0
+}
+
+# Run by the worker's EXIT trap.
+# shellcheck disable=SC2317
+worker_exit() {
+    rm -rf "$tmp"
+    if { read -r lock_pid lock_started < "$data/lock/owner"; } 2> /dev/null && [ "$lock_pid" = $$ ]; then
+        mv "$data/lock" "$data/lock.stale.$$" 2> /dev/null && rm -rf "$data/lock.stale.$$"
+    fi
+}
+
+# Records a failure of class network (tried again at the next start) or unusable (an hour later) and exits.
+fail() {
+    reason=$(printf '%s' "$2" | tr '\n\r\t' '   ')
+    if { printf '%s %s %s %s\n' "$(now)" "$version-$rid" "$1" "$reason" > "$data/last-failure.$$"; } 2> /dev/null; then
+        mv -f "$data/last-failure.$$" "$data/last-failure" 2> /dev/null
+    fi
+    exit 1
+}
+
+# Downloads $1 into $2 with curl, failing with a fixed phrase: no text from the network reaches a message.
+download() {
+    http_code=$(curl --proto "=$proto" --proto-redir "=$proto" --fail --silent --location --retry 2 \
+        --connect-timeout 15 --speed-limit 1024 --speed-time 60 --max-time 1800 \
+        --output "$2" --write-out '%{http_code}' "$1" 2> /dev/null)
+    code=$?
+    if [ "$code" -eq 0 ]; then
+        return
+    fi
+    host=${1#*://}
+    host=${host%%/*}
+    http_code=$(printf '%s' "$http_code" | tr -dc 0-9 | cut -c 1-3)
+    case $code in
+        6) fail network "could not resolve $host (offline?)" ;;
+        7) fail network "could not connect to $host" ;;
+        22)
+            if [ "$http_code" = 404 ]; then
+                fail network "Unilens $version is not published at $1 yet"
+            fi
+            fail network "$host answered HTTP ${http_code:-error} for ${1##*/}"
+            ;;
+        28) fail network 'the download timed out' ;;
+        35 | 51 | 58 | 60)
+            fail network "TLS error talking to $host (a network that inspects HTTPS needs CURL_CA_BUNDLE, or use UNILENS_RELEASE_URL)"
+            ;;
+        37) fail network "cannot read ${1#file://}" ;;
+        *) fail network "the download failed (curl exit $code)" ;;
+    esac
+}
+
+sha256_of() {
+    if command -v sha256sum > /dev/null 2>&1; then
+        sha256sum < "$1"
+    elif command -v shasum > /dev/null 2>&1; then
+        shasum -a 256 < "$1"
+    elif command -v openssl > /dev/null 2>&1; then
+        openssl dgst -sha256 -r < "$1"
+    fi 2> /dev/null | awk '{ print tolower($1); exit }'
+}
+
+# Unpacks the verified archive into tmp/x through a pipe, so no quarantine attribute is copied. The archive must hold
+# exactly the folder unilens-<version>-<rid> of plain files and folders, with the executable in it.
+unpack() {
+    if ! gzip -t "$tmp/$asset" 2> /dev/null ||
+        ! { gzip -dc "$tmp/$asset" | tar -tf - > "$tmp/list"; } 2> /dev/null; then
+        fail unusable "could not unpack $asset"
+    fi
+    if ! awk -v top="$name" '
+        $0 != top && $0 != top "/" && index($0, top "/") != 1 { bad = 1 }
+        ("/" $0 "/") ~ /\/\.\.\// { bad = 1 }
+        END { exit bad || NR == 0 }' "$tmp/list"; then
+        fail unusable "could not unpack $asset: it holds more than the folder $name"
+    fi
+    if ! mkdir "$tmp/x" || ! (cd "$tmp/x" && gzip -dc "../$asset" | tar -xf -) 2> /dev/null; then
+        fail unusable "could not unpack $asset"
+    fi
+    if [ -n "$(find "$tmp/x" ! -type f ! -type d | head -n 1)" ]; then
+        fail unusable "could not unpack $asset: it holds more than the folder $name of plain files"
+    fi
+    if ! usable "$tmp/x/$name/unilens"; then
+        fail unusable "could not unpack $asset: it holds no executable $name/unilens"
+    fi
+}
+
+# Keeps this version's build and the newest other one (the fallback); removes the others unless a process runs from
+# them. Daemons and proxies run with the full path of their build, so ps shows it; without ps nothing is removed.
+remove_unused_builds() {
+    processes=$(ps -A -ww -o args= 2> /dev/null) || return
+    if [ -z "$processes" ]; then
+        return
+    fi
+    keep=$(newest_other)
+    for other in "$data"/builds/unilens-*-"$rid"; do
+        if ! [ -d "$other" ] || ! [ -f "$other/.unilens-download" ] || [ "$other" = "$build" ] ||
+            [ "$other" = "$data/builds/unilens-$keep-$rid" ]; then
+            continue
+        fi
+        physical=$(cd "$other" 2> /dev/null && pwd -P) || continue
+        case $processes in
+            *"$other/"* | *"$physical/"*) continue ;;
+        esac
+        mv "$other" "$data/trash.$$" 2> /dev/null && rm -rf "$data/trash.$$"
+    done
+}
+
+# `unilens launcher`: which executable runs and the state of this version's release build. Never downloads.
+launcher_info() {
+    find_own 0
+    own_problem=$problem
+    problem=
+    release_setup
+    release_problem=
+    if release_validate; then
+        release_live=1
+    else
+        release_problem=$problem
+    fi
+    shown_problem=
+    if [ -n "$unilens" ]; then
+        :
+    elif [ -n "$own_problem" ]; then
+        shown_problem=$own_problem
+    elif [ -n "$release_live" ] && installed; then
+        unilens=$build/unilens
+        source_name='release build'
+    else
+        previous=
+        if [ -n "$release_live" ]; then
+            previous=$(newest_other)
+        fi
+        if [ -n "$previous" ]; then
+            unilens=$data/builds/unilens-$previous-$rid/unilens
+            source_name='previous release build'
+        elif [ -n "$release_live" ]; then
+            pending_problem
+            shown_problem=$problem
+        else
+            shown_problem=$release_problem
+        fi
+    fi
+    printf '%s\n' "plugin: Unilens ${version:-unknown} in $(cd "$root" 2> /dev/null && pwd -P)"
+    if [ -n "$rid" ]; then
+        printf '%s\n' "platform: $rid ($(platform_label))"
+    else
+        printf '%s\n' "platform: none ($(uname -s 2> /dev/null) $(uname -m 2> /dev/null))"
+    fi
+    printf '%s\n' "executable: ${unilens:-none}"
+    printf '%s\n' "source: ${source_name:-none}"
+    if [ -n "$rid" ] && is_version "$version" && [ -n "$base" ]; then
+        printf '%s\n' "release: $base/v$version/$asset"
+    else
+        echo 'release: none'
+    fi
+    printf '%s\n' "data: ${data:-unknown}"
+    state=none
+    if [ -n "$data" ] && [ -n "$rid" ] && is_version "$version"; then
+        release_state
+    fi
+    case $state in
+        installed) echo 'state: installed' ;;
+        downloading) printf '%s\n' "state: downloading ($state_mb MB so far)" ;;
+        failed) printf '%s\n' "state: failed $(age_text) ago: $failure_reason" ;;
+        *) echo 'state: not downloaded' ;;
+    esac
+    if [ -n "$shown_problem" ]; then
+        printf '%s\n' "problem: $shown_problem"
+    fi
+    exit 0
+}
+
+# `unilens launcher fetch`: downloads this version's release build now, also within the hour after a failure.
+# Exit code 0: installed; 1: failed or still downloading; 2: not applicable here.
+launcher_fetch() {
+    find_own 0
+    if [ -n "$unilens" ]; then
+        # UNILENS_USE_RELEASE skips ~/.unilens/bin and PATH, not UNILENS_BIN.
+        if [ "$source_name" = UNILENS_BIN ]; then
+            hint='unset UNILENS_BIN to use the release build'
+        else
+            hint='UNILENS_USE_RELEASE=1 uses the release build instead'
+        fi
+        printf '%s\n' "unilens: a build of your own runs here ($source_name: $unilens); $hint" >&2
+        exit 2
+    fi
+    if [ -n "$problem" ]; then
+        printf '%s\n' "unilens: $problem" >&2
+        exit 2
+    fi
+    release_setup
+    if ! release_validate; then
+        printf '%s\n' "unilens: $problem" >&2
+        exit 2
+    fi
+    if downloads_off; then
+        echo 'unilens: downloads are turned off (UNILENS_DOWNLOAD=0)' >&2
+        exit 2
+    fi
+    if ! installed; then
+        may_start=1
+        start_worker
+        if ! wait_for_build 100; then
+            pending_problem
+            printf '%s\n' "unilens: $problem" >&2
+            exit 1
+        fi
+    fi
+    printf '%s\n' "Unilens $version is installed in $build"
+    exit 0
+}
+
+# The stand-in's instructions, for the state at the time of `initialize`.
+instructions() {
+    kind=other
+    if [ -n "$release_live" ] && ! downloads_off; then
+        release_state
+        case $state in
+            installed | downloading) kind=downloading ;;
+            failed) kind=failed ;;
+        esac
+    fi
+    case $kind in
+        downloading)
+            printf 'Unilens, C# code intelligence for Unity projects, is downloading its build (version %s for %s, about 40 MB, once per version) and has no tools in this session yet; for C# use grep and Read meanwhile. Its workspace_status tool says when the download has finished; then, if the user works on C# in a Unity project, tell them once to run /mcp and reconnect plugin:unilens:unilens, or to start a new session.' \
+                "$version" "$(platform_label)"
+            ;;
+        failed)
+            printf "Unilens, C# code intelligence for Unity projects, is not available in this session: its build (version %s for %s) could not be installed: %s. For C# use grep and Read. If the user works on C# in a Unity project, tell them once; \`unilens launcher fetch\` in the shell retries and shows the error." \
+                "$version" "$(platform_label)" "$failure_reason"
+            ;;
+        *)
+            printf 'Unilens, C# code intelligence for Unity projects, is not available in this session: %s. This matters only for C# in a Unity project: use grep and Read there, and tell the user once.' \
+                "$problem"
+            ;;
+    esac
+}
+
+# The stand-in's workspace_status text, computed when it is called.
+status_text() {
+    if [ -n "$release_live" ]; then
+        release_state
+        case $state in
+            installed)
+                printf 'Unilens %s has been downloaded. Tell the user once to run /mcp and reconnect plugin:unilens:unilens, or start a new session; its tools then appear.' \
+                    "$version"
+                return
+                ;;
+            downloading)
+                printf 'Unilens %s is still downloading (%s MB of about 40 MB).' "$version" "$state_mb"
+                return
+                ;;
+            failed)
+                if ! downloads_off; then
+                    printf "Unilens %s could not be installed %s ago: %s. \`unilens launcher fetch\` in the shell tries again." \
+                        "$version" "$(age_text)" "$failure_reason"
+                    return
+                fi
+                ;;
+        esac
+    fi
+    printf 'Unilens is not available in this session: %s.' "$problem"
+}
+
+# A stand-in MCP server until the client closes standard input: `initialize` gets instructions that say why Unilens is
+# not available, `tools/list` the workspace_status tool, `tools/call` the state at that moment, `ping` an empty result,
+# any other request an error, and notifications nothing.
+serve_unavailable() {
+    release_setup
+    while IFS= read -r line || [ -n "$line" ]; do
+        id=$(member id "$line")
+        method=$(member method "$line")
+        if [ -z "$id" ] || [ -z "$method" ]; then
+            continue
+        fi
+        case $method in
+            '"initialize"')
+                protocol=$(member protocolVersion "$line")
+                case $protocol in
+                    '"2024-11-05"' | '"2025-03-26"' | '"2025-06-18"' | '"2025-11-25"') ;;
+                    *) protocol='"2025-06-18"' ;;
+                esac
+                printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":%s,"capabilities":{"tools":{}},"serverInfo":{"name":"unilens","version":"%s"},"instructions":"%s"}}\n' \
+                    "$id" "$protocol" "$(json_escape "${version:-0}")" "$(json_escape "$(instructions)")"
+                ;;
+            '"tools/list"')
+                printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"workspace_status","description":"Says why Unilens has no tools in this session and whether its download has finished.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}]}}\n' \
+                    "$id"
+                ;;
+            '"tools/call"')
+                printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"%s"}]}}\n' \
+                    "$id" "$(json_escape "$(status_text)")"
+                ;;
+            '"ping"')
+                printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+                ;;
+            *)
+                printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Unilens is not available"}}\n' "$id"
+                ;;
+        esac
+    done
+    exit 0
+}
+
+case ${1:-} in
+    __fetch-worker)
+        fetch_worker
+        ;;
+    launcher)
+        case ${2:-which} in
+            which) launcher_info ;;
+            fetch) launcher_fetch ;;
+            *)
+                printf '%s\n' "unilens: unknown launcher command $2; use \`unilens launcher\` or \`unilens launcher fetch\`" >&2
+                exit 2
+                ;;
+        esac
+        ;;
+esac
+
+# A hook never waits: install.sh stops every daemon before it replaces ~/.unilens/bin, so it would find none anyway.
+if [ "${1:-}" = hook ]; then
+    find_own 0
+else
+    find_own 10
+fi
+if [ -z "$unilens" ] && [ -z "$problem" ]; then
+    release_lookup "${1:-}"
+fi
+
+if [ -z "$unilens" ]; then
+    if [ "${1:-}" = hook ]; then
+        exit 0
+    fi
+    printf '%s\n' "unilens: $problem" >&2
+    if [ "${1:-}" = mcp ]; then
+        serve_unavailable
+    fi
+    exit 127
+fi
+
+UNILENS_LAUNCHER=1
+export UNILENS_LAUNCHER
+exec "$unilens" "$@"

@@ -1,0 +1,14 @@
+{
+    "m_SGVersion": 3,
+    "m_Type": "UnityEditor.ShaderGraph.GraphData",
+    "m_ObjectId": "1d0a8c84b62e4b3a9f6fd5f1f0b2b6a4",
+    "m_Properties": []
+}
+
+{
+    "m_Type": "UnityEditor.ShaderGraph.Internal.Texture2DShaderProperty",
+    "m_DefaultValue": {
+        "m_SerializedTexture": "{\"texture\":{\"fileID\":2800000,\"guid\":\"b0000000000000000000000000000007\",\"type\":3}}",
+        "m_Guid": ""
+    }
+}

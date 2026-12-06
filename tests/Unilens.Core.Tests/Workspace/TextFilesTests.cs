@@ -1,0 +1,100 @@
+using System.Text;
+using Unilens.Workspace;
+
+namespace Unilens.Tests.Workspace;
+
+public sealed class TextFilesTests
+{
+    private static readonly Dictionary<string, string> NoEditorConfig = [];
+
+    [Theory]
+    [InlineData("a\r\nb\r\nc\n", "\r\n")]
+    [InlineData("a\nb\nc\r\n", "\n")]
+    [InlineData("a\rb", "\r")]
+    [InlineData("no line breaks", null)]
+    public void FindsTheDominantLineEnding(string text, string? expected) => Assert.Equal(expected, TextFiles.GetDominantLineEnding(text));
+
+    [Theory]
+    [InlineData("a\nb\r\nc", "\r\n", true, "a\r\nb\r\nc\r\n")]
+    [InlineData("a\r\nb\r\n\r\n", "\n", false, "a\nb")]
+    [InlineData("a\r\nb\n", "\n", null, "a\nb\n")]
+    [InlineData("a\r\nb", "\n", null, "a\nb")]
+    public void NormalizesLineBreaksAndTheFinalNewline(string text, string lineEnding, bool? finalNewline, string expected) =>
+        Assert.Equal(expected, TextFiles.Normalize(text, new TextFileFormat(lineEnding, finalNewline, TextFiles.Utf8NoBom)));
+
+    [Fact]
+    public void DetectsByteOrderMarks()
+    {
+        Assert.Same(TextFiles.Utf8WithBom, TextFiles.DetectEncoding([0xEF, 0xBB, 0xBF, (byte)'a']));
+        Assert.Same(TextFiles.Utf8NoBom, TextFiles.DetectEncoding("a"u8));
+        Assert.Equal(Encoding.Unicode, TextFiles.DetectEncoding([0xFF, 0xFE, (byte)'a', 0]));
+        Assert.Same(TextFiles.LegacySingleByte, TextFiles.DetectEncoding([(byte)'a', 0xE9]));
+    }
+
+    [Fact]
+    public void WriteReplacesAFileWithoutLeavingATemporaryOne()
+    {
+        string folder = Directory.CreateTempSubdirectory("unilens-text-").FullName;
+        string path = Path.Combine(folder, "File.cs");
+        File.WriteAllText(path, "old");
+
+        TextFiles.Write(path, "new", TextFiles.Utf8NoBom);
+
+        Assert.Equal("new", File.ReadAllText(path));
+        Assert.Equal([path], Directory.GetFiles(folder));
+    }
+
+    [Fact]
+    public void WriteFailsOnACharacterTheLegacyEncodingCannotHold()
+    {
+        string path = Path.Combine(Directory.CreateTempSubdirectory("unilens-text-").FullName, "File.cs");
+        File.WriteAllBytes(path, [(byte)'a', 0xE9]);
+
+        Assert.Throws<EncoderFallbackException>(() => TextFiles.Write(path, "\u0416", TextFiles.LegacySingleByte));
+        Assert.Equal([(byte)'a', 0xE9], File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public void AnExistingFileKeepsItsFormat()
+    {
+        string path = Path.Combine(Directory.CreateTempSubdirectory("unilens-text-").FullName, "File.cs");
+        File.WriteAllBytes(path, [0xEF, 0xBB, 0xBF, .. "a\r\nb"u8]);
+
+        TextFileFormat format = TextFiles.GetFormat(path, "x\ny\n", NoEditorConfig);
+
+        Assert.Equal("\r\n", format.LineEnding);
+        Assert.False(format.FinalNewline);
+        Assert.Same(TextFiles.Utf8WithBom, format.Encoding);
+    }
+
+    [Fact]
+    public void EditorConfigOverridesTheFilesLineEndingButNotItsByteOrderMark()
+    {
+        string path = Path.Combine(Directory.CreateTempSubdirectory("unilens-text-").FullName, "File.cs");
+        File.WriteAllBytes(path, [0xEF, 0xBB, 0xBF, .. "a\r\nb\r\n"u8]);
+        Dictionary<string, string> editorConfig = new() { ["end_of_line"] = "lf", ["insert_final_newline"] = "false", ["charset"] = "utf-8" };
+
+        TextFileFormat format = TextFiles.GetFormat(path, "x", editorConfig);
+
+        Assert.Equal("\n", format.LineEnding);
+        Assert.False(format.FinalNewline);
+        Assert.Same(TextFiles.Utf8WithBom, format.Encoding);
+    }
+
+    [Fact]
+    public void ANewFileFollowsEditorConfigOrItsOwnText()
+    {
+        string folder = Directory.CreateTempSubdirectory("unilens-text-").FullName;
+        Dictionary<string, string> editorConfig = new() { ["charset"] = "utf-8-bom", ["insert_final_newline"] = "true" };
+
+        TextFileFormat configured = TextFiles.GetFormat(Path.Combine(folder, "New.cs"), "a\r\nb", editorConfig);
+        TextFileFormat plain = TextFiles.GetFormat(Path.Combine(folder, "New.cs"), "a\nb", NoEditorConfig);
+
+        Assert.Same(TextFiles.Utf8WithBom, configured.Encoding);
+        Assert.Equal("\r\n", configured.LineEnding);
+        Assert.True(configured.FinalNewline);
+        Assert.Same(TextFiles.Utf8NoBom, plain.Encoding);
+        Assert.Equal("\n", plain.LineEnding);
+        Assert.Null(plain.FinalNewline);
+    }
+}

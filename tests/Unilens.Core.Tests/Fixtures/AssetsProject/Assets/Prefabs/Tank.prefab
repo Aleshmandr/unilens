@@ -1,0 +1,63 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &1000
+GameObject:
+  m_ObjectHideFlags: 0
+  m_Component:
+  - component: {fileID: 4000}
+  - component: {fileID: 11400010}
+  m_Name: Tank
+--- !u!4 &4000
+Transform:
+  m_GameObject: {fileID: 1000}
+  m_Children:
+  - {fileID: 4001}
+  m_Father: {fileID: 0}
+--- !u!114 &11400010
+MonoBehaviour:
+  m_GameObject: {fileID: 1000}
+  m_Enabled: 1
+  m_Script: {fileID: 11500000, guid: a0000000000000000000000000000003, type: 3}
+  m_Name: 
+  armor: 10
+--- !u!1 &1001
+GameObject:
+  m_Component:
+  - component: {fileID: 4001}
+  - component: {fileID: 11400020}
+  m_Name: Turret
+--- !u!4 &4001
+Transform:
+  m_GameObject: {fileID: 1001}
+  m_Children: []
+  m_Father: {fileID: 4000}
+--- !u!114 &11400020
+MonoBehaviour:
+  m_GameObject: {fileID: 1001}
+  m_Enabled: 1
+  m_Script: {fileID: 11500000, guid: a0000000000000000000000000000001, type: 3}
+  m_Name: 
+  turnSpeed: 3
+  ammo:
+    damage: 5
+    speed: 2
+  spareAmmo:
+  - damage: 1
+    speed: 1
+  - damage: 2
+    speed: 1
+  onFire:
+    m_PersistentCalls:
+      m_Calls:
+      - m_Target: {fileID: 11400010}
+        m_TargetAssemblyTypeName: Game.Tank, Assembly-CSharp
+        m_MethodName: Honk
+        m_Mode: 1
+        m_Arguments:
+          m_ObjectArgument: {fileID: 0}
+        m_CallState: 2
+      - m_Target: {fileID: 1001}
+        m_TargetAssemblyTypeName: UnityEngine.GameObject, UnityEngine
+        m_MethodName: SetActive
+        m_Mode: 6
+        m_CallState: 2

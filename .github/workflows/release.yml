@@ -1,0 +1,155 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  # Dry run from the Actions tab: checks, tests, builds and installs every archive; publishes nothing.
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+
+jobs:
+  check:
+    name: Check versions and notes
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: check
+        name: Tag, versions, repository and changelog
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT" = push ]; then
+            scripts/check-release.sh "$TAG" --notes release-notes.md >> "$GITHUB_OUTPUT"
+          else
+            scripts/check-release.sh --notes release-notes.md >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: release-notes.md
+          retention-days: 3
+          if-no-files-found: error
+
+  build:
+    name: Build ${{ matrix.rid }}
+    needs: check
+    strategy:
+      fail-fast: true
+      matrix:
+        # The same platforms as the verify job. shells: the shells scripts/test-launcher.sh runs the launcher with; the
+        # tag is pushed before main, so CI may not have run on this commit.
+        include:
+          - { rid: osx-arm64, os: macos-26, shells: /bin/sh /bin/dash }
+          - { rid: osx-x64, os: macos-26-intel, shells: /bin/sh /bin/dash }
+          - { rid: linux-x64, os: ubuntu-24.04, shells: /bin/sh }
+          - { rid: linux-arm64, os: ubuntu-24.04-arm, shells: /bin/sh }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    timeout-minutes: 40
+    env:
+      RID: ${{ matrix.rid }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Launcher scenarios
+        env:
+          SHELLS: ${{ matrix.shells }}
+        run: |
+          for shell in $SHELLS; do
+            scripts/test-launcher.sh "$shell"
+          done
+      - name: Test
+        run: dotnet test Unilens.slnx
+      - name: Package and install through the launcher
+        run: scripts/package.sh "$RID"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-${{ matrix.rid }}
+          path: dist/*.tar.gz
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    name: Publish the release
+    needs: [check, build]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: archive-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: .
+      - name: SHA256SUMS
+        working-directory: dist
+        run: |
+          set -eu
+          ls unilens-*.tar.gz > /dev/null
+          for f in unilens-*.tar.gz; do
+            case $f in
+              "unilens-$VERSION-"*.tar.gz) ;;
+              *) echo "::error::$f is not an archive of version $VERSION"; exit 1 ;;
+            esac
+          done
+          sha256sum unilens-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create the release (draft, upload, publish)
+        run: gh release create "$TAG" --verify-tag --title "Unilens $VERSION" --notes-file release-notes.md dist/unilens-*.tar.gz dist/SHA256SUMS
+
+  verify:
+    name: Install ${{ matrix.rid }} from the published release
+    needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: osx-arm64, os: macos-26 }
+          - { rid: osx-x64, os: macos-26-intel }
+          - { rid: linux-x64, os: ubuntu-24.04 }
+          - { rid: linux-arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tagged launcher downloads, verifies and runs the release
+        run: scripts/check-install.sh
