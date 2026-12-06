@@ -66,6 +66,7 @@ registrations to shared files.
 - `README.md`: what it is, install, quick start.
 - `docs/architecture.md`: design of record. `docs/tools.md`: every MCP tool with parameters and an example.
   `docs/configuration.md`: `.editorconfig` and `unilens.json`. `docs/unity.md`: how Unity projects are read.
-  `docs/development.md`: building, testing, packaging and releases.
+  `docs/development.md`: building, testing, packaging and releases. `docs/windows.md`: the plan for native Windows
+  support, until it lands.
 - Change the documentation in the same change as the behaviour. Record user-visible changes in
   `CHANGELOG.md` under `Unreleased`.
