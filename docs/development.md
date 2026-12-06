@@ -310,9 +310,11 @@ Every action is pinned to a full commit SHA, every job states its own permission
 credentials. The workflows use no secret: `publish` uses the workflow's own token.
 
 An archive carries the .NET runtime patch that the SDK building it knows (`package.sh` prints it). In the workflows
-`actions/setup-dotnet` installs the newest GA SDK, and `global.json` (`rollForward: latestMajor`,
-`allowPrerelease: false`) takes the newest installed one that is not a preview. A .NET security fix therefore
-reaches users only with a new Unilens release built after it.
+`actions/setup-dotnet` installs the newest SDK of the major version in `global.json` (`dotnet-version: '11.0.x'`;
+it does not install the version of a `global.json` with `rollForward: latestMajor`, so a runner image without that
+SDK would fail), and `global.json` (`allowPrerelease: false`) takes the newest installed one that is not a preview.
+When `global.json` moves to a new major version, change `dotnet-version` in `ci.yml` and `release.yml` with it. A
+.NET security fix reaches users only with a new Unilens release built after it.
 
 ### One-time setup on GitHub
 
