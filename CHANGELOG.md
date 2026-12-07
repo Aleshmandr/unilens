@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-08
+
 ### Fixed
 
 - A relative `UNILENS_HOME` names the same folder for a daemon as for the command that started it. The daemon ran in
