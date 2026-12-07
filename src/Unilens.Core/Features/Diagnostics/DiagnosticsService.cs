@@ -4,6 +4,7 @@ using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Globalization;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -43,12 +44,47 @@ public sealed class DiagnosticsService
     /// </param>
     /// <param name="solution">The synchronized solution.</param>
     /// <param name="cancellationToken">The request's cancellation.</param>
-    public Task<string> GetDiagnosticsAsync(DiagnosticsRequest request, Solution? previous, Solution solution, CancellationToken cancellationToken)
+    public async Task<string> GetDiagnosticsAsync(DiagnosticsRequest request, Solution? previous, Solution solution, CancellationToken cancellationToken)
     {
         Stopwatch clock = Stopwatch.StartNew();
-        return request.Scope == DiagnosticsScope.File
-            ? GetFileDiagnosticsAsync(request, previous, solution, clock, cancellationToken)
-            : GetProjectDiagnosticsAsync(request, solution, clock, cancellationToken);
+        if (!request.ChangesSymbols)
+        {
+            return request.Scope == DiagnosticsScope.File
+                ? await GetFileDiagnosticsAsync(request, previous, solution, clock, cancellationToken).ConfigureAwait(false)
+                : await GetProjectDiagnosticsAsync(request, solution, clock, cancellationToken).ConfigureAwait(false);
+        }
+
+        // A misspelt symbol to leave out would otherwise go unnoticed: the answer looks the same.
+        string[] notDefined = [.. request.UndefinedSymbols.Where(symbol => !solution.Projects.Any(
+            project => project.ParseOptions is CSharpParseOptions options && options.PreprocessorSymbolNames.Contains(symbol, StringComparer.Ordinal)))];
+        solution = WithSymbols(solution, request);
+        string answer = request.Scope == DiagnosticsScope.File
+            ? await GetFileDiagnosticsAsync(request, previous, solution, clock, cancellationToken).ConfigureAwait(false)
+            : await GetProjectDiagnosticsAsync(request, solution, clock, cancellationToken).ConfigureAwait(false);
+        return notDefined.Length == 0
+            ? answer
+            : $"{answer}\nNo project defines {string.Join(", ", notDefined)}: leaving {(notDefined.Length == 1 ? "it" : "them")} out changes nothing.";
+    }
+
+    /// <summary>
+    /// A copy of <paramref name="solution"/> whose projects all have the symbols of the request, as when Unity compiles for
+    /// another build target; the session's solution keeps the projects' own. Only the projects a request compiles are
+    /// parsed and compiled again. Assemblies Unity compiled, such as packages read from theirs, stay as they are.
+    /// </summary>
+    private static Solution WithSymbols(Solution solution, DiagnosticsRequest request)
+    {
+        foreach (Project project in solution.Projects)
+        {
+            if (project.ParseOptions is CSharpParseOptions options)
+            {
+                IEnumerable<string> symbols = options.PreprocessorSymbolNames
+                    .Except(request.UndefinedSymbols, StringComparer.Ordinal)
+                    .Union(request.DefinedSymbols, StringComparer.Ordinal);
+                solution = solution.WithProjectParseOptions(project.Id, options.WithPreprocessorSymbols(symbols));
+            }
+        }
+
+        return solution;
     }
 
     private async Task<string> GetFileDiagnosticsAsync(
@@ -106,7 +142,8 @@ public sealed class DiagnosticsService
             .OrderBy(d => d.Location.SourceTree?.FilePath ?? string.Empty, PathComparer.Instance)
             .ThenBy(d => d.Location.SourceSpan.Start)];
 
-        DependentsOutcome? dependents = request.IncludeDependents
+        // Other symbols would make every declaration under #if look changed, and the baseline of the next check wrong.
+        DependentsOutcome? dependents = request.IncludeDependents && !request.ChangesSymbols
             ? await CheckDependentsAsync(request, targets, previous, solution, clock, cancellationToken).ConfigureAwait(false)
             : null;
         Diagnostic[] dependentErrors = dependents is null
@@ -116,7 +153,11 @@ public sealed class DiagnosticsService
                 .ThenBy(d => d.Location.SourceSpan.Start)];
 
         string subject = targets.Count == 1 ? _session.ToRelativePath(targets[0].Path) : $"{targets.Count} files";
-        string dependentsNote = dependents is null ? string.Empty : "; " + DescribeDependents(dependents, dependentErrors);
+        string dependentsNote = dependents is not null
+            ? "; " + DescribeDependents(dependents, dependentErrors)
+            : request.IncludeDependents
+                ? "; dependents are not checked with defines (scope 'project' checks whole assemblies)"
+                : string.Empty;
         // "No diagnostics" first only when the answer is complete: the Claude Code hook stays quiet for it, and an
         // unfinished dependents check must reach the agent.
         if (own.Length == 0 && dependentErrors.Length == 0 && dependents?.Result is not { IsComplete: false })
@@ -130,6 +171,17 @@ public sealed class DiagnosticsService
         else
         {
             report.Line($"{CountBySeverity(own)} in {subject}{dependentsNote}");
+        }
+
+        // A clean file may be clean only because the compiler skipped it, as a file under #if UNITY_IOS is in an Android
+        // project. Only in an answer the hook keeps quiet: it shows the others after every edit.
+        if (own.Length == 0 && dependentErrors.Length == 0 && dependents?.Result is not { IsComplete: false }
+            && await InactiveBranches.FindAsync(
+                targets.Select(t => t.Documents[0]),
+                request.DefinedSymbols.Concat(request.UndefinedSymbols).ToHashSet(StringComparer.Ordinal),
+                cancellationToken).ConfigureAwait(false) is { } inactive)
+        {
+            report.Line(DescribeInactive(inactive, request.ChangesSymbols));
         }
 
         if (notLoaded.Count > 0)
@@ -160,7 +212,7 @@ public sealed class DiagnosticsService
     private async Task<ImmutableArray<Diagnostic>> GetFileDiagnosticsAsync(FileTarget target, DiagnosticsRequest request, CancellationToken cancellationToken)
     {
         ImmutableArray<Diagnostic>[] results = await Task.WhenAll(target.Documents.Select(
-            document => _collector.GetDocumentDiagnosticsAsync(document, request.IncludeAnalyzers, cancellationToken))).ConfigureAwait(false);
+            document => _collector.GetDocumentDiagnosticsAsync(document, request.IncludeAnalyzers, cache: !request.ChangesSymbols, cancellationToken))).ConfigureAwait(false);
         return [.. results.SelectMany(d => d).Where(d => d.Severity >= request.MinSeverity && request.MatchesId(d.Id))];
     }
 
@@ -305,7 +357,7 @@ public sealed class DiagnosticsService
                 continue;
             }
 
-            ImmutableArray<Diagnostic> diagnostics = await _collector.GetProjectDiagnosticsAsync(project, request.IncludeAnalyzers, cancellationToken).ConfigureAwait(false);
+            ImmutableArray<Diagnostic> diagnostics = await _collector.GetProjectDiagnosticsAsync(project, request.IncludeAnalyzers, cache: !request.ChangesSymbols, cancellationToken).ConfigureAwait(false);
             diagnostics = [.. diagnostics.Where(d => d.Severity >= request.MinSeverity && request.MatchesId(d.Id) && seen.Add(DiagnosticKey.Of(d)))];
             await AddGeneratedNamesAsync(project, diagnostics, generatedNames, cancellationToken).ConfigureAwait(false);
             List<Diagnostic> kept = [];
@@ -484,7 +536,26 @@ public sealed class DiagnosticsService
             severities += "; compiler only";
         }
 
-        return request.Ids.IsEmpty ? severities : severities + "; ids " + string.Join(", ", request.Ids);
+        if (!request.Ids.IsEmpty)
+        {
+            severities += "; ids " + string.Join(", ", request.Ids);
+        }
+
+        return request.ChangesSymbols
+            ? severities + "; defines " + string.Join(", ", request.DefinedSymbols.Concat(request.UndefinedSymbols.Select(s => "!" + s)))
+            : severities;
+    }
+
+    private static string DescribeInactive(InactiveBranches inactive, bool withDefines)
+    {
+        const int MaxSwitches = 4;
+        // Each set switches on a branch of its own, and two of one #if chain do not go together.
+        string switches = (inactive.Switches.Length == 1 ? " " : ", one call each: ")
+            + string.Join("; ", inactive.Switches.Take(MaxSwitches).Select(s => $"[{string.Join(", ", s)}]"))
+            + (inactive.Switches.Length > MaxSwitches ? $"; and {inactive.Switches.Length - MaxSwitches} more" : string.Empty);
+        return withDefines
+            ? $"Not compiled with these defines: {Plural(inactive.Lines, "line")} in inactive #if branches; to check them, add to defines{switches}."
+            : $"Not compiled: {Plural(inactive.Lines, "line")} in inactive #if branches; to check them, pass defines{switches}.";
     }
 
     private static string CountBySeverity(IReadOnlyCollection<Diagnostic> diagnostics) =>

@@ -149,15 +149,13 @@ function Get-Rid {
     }
 }
 
-# Whether a folder may be replaced: missing, empty, marked by an earlier install, or an install from before the marker
-# (unilens.exe next to its analyzers folder).
+# Whether a folder may be replaced: missing, empty, or marked by an earlier install. Every Windows install has the
+# marker, so unlike install.sh there is no rule for installs from before it.
 function Test-Owned([string] $Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return $true }
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $false }
     if (@(Get-ChildItem -LiteralPath $Path -Force).Count -eq 0) { return $true }
-    if (Test-Path -LiteralPath (Join-Path $Path $marker)) { return $true }
-    return (Test-Path -LiteralPath (Join-Path $Path 'unilens.exe') -PathType Leaf) -and
-        (Test-Path -LiteralPath (Join-Path $Path 'analyzers') -PathType Container)
+    return Test-Path -LiteralPath (Join-Path $Path $marker) -PathType Leaf
 }
 
 # Who holds a folder: the processes that run from it. A working directory inside it holds it too, but cannot be seen.
@@ -225,7 +223,8 @@ $installDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromP
 $oldDir = "$installDir.old"
 $exe = Join-Path $installDir 'unilens.exe'
 
-if (-not (Test-Owned $installDir)) {
+# A copy stopped by Ctrl+C has no marker yet; the install it replaced is then <folder>.old, which has one.
+if (-not (Test-Owned $installDir) -and -not (Test-Path -LiteralPath (Join-Path $oldDir $marker) -PathType Leaf)) {
     Exit-Install "$installDir is not empty and was not made by this installer; the install folder is replaced as a whole, so choose a folder of its own (for example $installDir\unilens)"
 }
 if (-not (Test-Owned $oldDir)) {

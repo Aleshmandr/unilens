@@ -202,8 +202,10 @@ internal sealed partial class Launcher
                 continue;
             }
 
+            // This worker has made none of these yet, so one with its pid was left by a dead process whose pid Windows has
+            // given to this one; its tmp folder would keep this worker from making its own.
             string pid = name.Substring(name.LastIndexOf('.') + 1);
-            if (pid.Length == 0 || pid.Any(c => c is < '0' or > '9') || pid == _pid.ToString(CultureInfo.InvariantCulture) || IsAlive(pid))
+            if (pid.Length == 0 || pid.Any(c => c is < '0' or > '9') || (pid != _pid.ToString(CultureInfo.InvariantCulture) && IsAlive(pid)))
             {
                 continue;
             }

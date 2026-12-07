@@ -201,6 +201,19 @@ internal sealed partial class Launcher
         }
     }
 
+    /// <summary>Whether a path names an .exe. Checked after <see cref="Usable"/>: .NET Framework refuses a path with quotes.</summary>
+    private static bool IsExe(string path)
+    {
+        try
+        {
+            return string.Equals(Path.GetExtension(path), ".exe", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// Another copy of this launcher, such as the bin folder of another plugin version on PATH: it would run the release
     /// build of its own version.
@@ -252,14 +265,15 @@ internal sealed partial class Launcher
         string bin = Env("UNILENS_BIN");
         if (bin.Length > 0)
         {
-            if (Usable(bin))
+            // Windows runs only an .exe directly; a script or the sh launcher named here would fail at every start.
+            if (Usable(bin) && IsExe(bin))
             {
                 _unilens = bin;
                 _sourceName = "UNILENS_BIN";
             }
             else
             {
-                _problem = $"UNILENS_BIN is {bin}, which is not the unilens executable";
+                _problem = $"UNILENS_BIN is {bin}, which is not the unilens executable (unilens.exe)";
             }
 
             return;

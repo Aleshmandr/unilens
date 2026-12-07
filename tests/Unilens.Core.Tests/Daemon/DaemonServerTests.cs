@@ -26,7 +26,13 @@ public sealed class DaemonServerTests
 
         // The daemon still holds its lock and may finish a write for a minute: clients see why it has no socket.
         Assert.False(File.Exists(socketPath));
-        Assert.Equal(instance with { Stopping = true }, InstanceInfo.Read(instanceFile));
+        InstanceInfo? marked = InstanceInfo.Read(instanceFile);
+        Assert.NotNull(marked);
+        Assert.Equal(instance with { Stopping = true }, marked with { StoppingSince = null });
+        Assert.InRange(DateTimeOffset.UtcNow - marked.StoppingSince!.Value, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+        Assert.True(marked.IsStopping);
+        // A daemon that has been stopping for longer than any stop takes hangs, and counts as one that lost its socket.
+        Assert.False((marked with { StoppingSince = DateTimeOffset.UtcNow - InstanceInfo.StoppingBound }).IsStopping);
     }
 
     [Fact]

@@ -30,6 +30,7 @@ example
 | Signature, docs, base types, serialized fields, script GUID of `X` | `symbol_info` |
 | The members of a large file and their lines, before reading part of it | `file_outline` |
 | Does it compile? | `get_diagnostics` (`file`, or `project`, or `scope: "solution"`) |
+| Does code under `#if UNITY_IOS` or `#if !UNITY_EDITOR` compile? | `get_diagnostics` with the `defines` a clean answer names, such as `["UNITY_IOS"]` or `["!UNITY_EDITOR"]` |
 | Rename a type, member, local or parameter | `rename_symbol` |
 | Delete a type or member nobody uses | `safe_delete` |
 | Remove unused usings, format | `organize_usings`, `format_document` |

@@ -64,9 +64,9 @@ mcp_pid=
 # Execs the launcher as Claude Code would start it, with nothing of this shell's environment but TMPDIR: the socket
 # folder lies there, and a long one would push socket paths past their limit of 104 bytes.
 exec_launcher() {
-    set -- /bin/sh "$repo/plugin/bin/unilens" "$@"
+    set -- "$repo/plugin/bin/unilens" "$@"
     if [ -n "$rosetta" ]; then
-        set -- /usr/bin/arch -x86_64 "$@"
+        set -- /usr/bin/arch -x86_64 /bin/sh "$@"
     fi
     if [ -n "$url" ]; then
         set -- "UNILENS_RELEASE_URL=$url" "$@"

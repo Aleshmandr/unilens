@@ -220,6 +220,11 @@ All notable changes to this project are documented here. The format follows
 - `get_diagnostics`: compiler and analyzer diagnostics of files, projects or the solution, with `.editorconfig`
   severities and Unity's suppressors applied to compiler diagnostics too, and a check of the files that use what
   an edited file declares when its public surface changed.
+- `get_diagnostics` `defines` checks code as another build target compiles it: `["UNITY_IOS", "!UNITY_ANDROID",
+  "!UNITY_EDITOR"]` adds and leaves out preprocessor symbols for every project of the request, on a copy, so code
+  under `#if UNITY_IOS` is compiled in a project whose build target is Android. Only the symbols change; references
+  stay the editor's. A clean file says how many of its lines inactive `#if` branches hide from the compiler, and
+  for each branch the fewest symbols that switch it on.
 - Refactoring tools with preview: `rename_symbol` (renames a script's file with its `.meta`, adds
   `[FormerlySerializedAs]` and `[MovedFrom]`, refuses conflicts, warns about Unity messages, UnityEvent calls
   and string literals), `safe_delete` (refuses while code or assets use the symbol), `organize_usings` and
@@ -271,8 +276,8 @@ All notable changes to this project are documented here. The format follows
   `scripts/test-launcher.sh` tests the launcher against fake releases. The GitHub workflows `ci.yml` and
   `release.yml` run them; a `vX.Y.Z` tag builds, publishes and verifies a release.
 - `THIRD-PARTY-NOTICES.md`, in every release archive, with the licenses of the bundled components.
-- Windows 10 and 11, on x64 and Arm64. Releases hold `unilens-<version>-win-x64.zip` and `-win-arm64.zip` from 0.2.0;
-  until then `scripts\install.ps1` builds Unilens into `%USERPROFILE%\.unilens\bin`. The Windows builds are not
+- Windows 10 and 11, on x64 and Arm64. Releases hold `unilens-<version>-win-x64.zip` and `-win-arm64.zip`, and
+  `scripts\install.ps1` builds Unilens from source into `%USERPROFILE%\.unilens\bin`. The Windows builds are not
   signed and do not run while Smart App Control is on.
 - Windows: the plugin runs through `plugin/bin/unilens.exe`, a launcher on .NET Framework 4.8 with the lookup,
   downloads, stand-in and `unilens launcher` of the `sh` launcher, started by Claude Code 2.1.301 or later from the
@@ -285,8 +290,8 @@ All notable changes to this project are documented here. The format follows
   is a link or has another owner. A socket path that is too long and a state folder under `AppData`, where sockets
   fail inside the Claude desktop app, are reported with the remedy.
 - Windows: one daemon per project whatever the spelling of its path (drive letter case, 8.3 short names, `\\?\`), and
-  paths in tool arguments, `--project`, `CLAUDE_PROJECT_DIR` and the hook may use the Git Bash (`/c/…`) and WSL
-  (`/mnt/c/…`) spellings.
+  paths in tool arguments, `--project`, `CLAUDE_PROJECT_DIR` and the hook may use the Git Bash (`/c/…`), WSL
+  (`/mnt/c/…`) and Cygwin (`/cygdrive/c/…`) spellings.
 - Windows: Unilens no longer keeps git, Unity or an editor from saving, renaming or deleting a file it reads, and it
   loads analyzers and source generators from memory, so Unity can update packages and recompile while a daemon runs.
   A write falls back to writing in place when another program holds the file open. While a daemon runs, the project

@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 
 namespace Unilens.Features.Diagnostics;
 
@@ -55,6 +56,18 @@ public sealed record DiagnosticsRequest
     public int Limit { get; init; } = DefaultLimit;
 
     /// <summary>
+    /// Preprocessor symbols defined besides each project's own, such as <c>UNITY_IOS</c>: Unity's projects carry the
+    /// symbols of the active build target only.
+    /// </summary>
+    public ImmutableArray<string> DefinedSymbols { get; init; } = [];
+
+    /// <summary>Symbols of the projects left undefined, such as <c>UNITY_EDITOR</c>.</summary>
+    public ImmutableArray<string> UndefinedSymbols { get; init; } = [];
+
+    /// <summary>Whether the code is checked with other preprocessor symbols than the projects'.</summary>
+    public bool ChangesSymbols => !DefinedSymbols.IsEmpty || !UndefinedSymbols.IsEmpty;
+
+    /// <summary>
     /// Builds a request from tool arguments. Returns <c>null</c> and a message for the agent when they do not fit
     /// together. The scope defaults to <c>file</c> when files are given, to <c>project</c> when only a project is.
     /// </summary>
@@ -68,6 +81,7 @@ public sealed record DiagnosticsRequest
         bool includeDependents,
         int? timeBudgetMs,
         IEnumerable<string>? ids,
+        IEnumerable<string>? defines,
         int limit,
         out string? error)
     {
@@ -123,6 +137,11 @@ public sealed record DiagnosticsRequest
             return null;
         }
 
+        if (!TryParseDefines(defines, out ImmutableArray<string> defined, out ImmutableArray<string> undefined, out error))
+        {
+            return null;
+        }
+
         return new DiagnosticsRequest
         {
             Files = allFiles,
@@ -134,8 +153,52 @@ public sealed record DiagnosticsRequest
             TimeBudget = timeBudgetMs is { } ms ? TimeSpan.FromMilliseconds(Math.Max(0, ms)) : null,
             Ids = [.. (ids ?? []).Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id.Trim())],
             Limit = limit,
+            DefinedSymbols = defined,
+            UndefinedSymbols = undefined,
         };
     }
+
+    /// <summary>
+    /// Splits <c>defines</c> into symbols to define (<c>NAME</c>) and symbols to leave out (<c>!NAME</c>). An entry may hold
+    /// several, separated as in <c>DefineConstants</c> (<c>UNITY_IOS;!UNITY_EDITOR</c>) or by commas.
+    /// </summary>
+    private static bool TryParseDefines(
+        IEnumerable<string>? defines,
+        out ImmutableArray<string> defined,
+        out ImmutableArray<string> undefined,
+        out string? error)
+    {
+        List<string> add = [];
+        List<string> remove = [];
+        foreach (string entry in (defines ?? []).SelectMany(d => d.Split([';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)))
+        {
+            bool isRemoval = entry.StartsWith('!');
+            string name = isRemoval ? entry[1..].TrimStart() : entry;
+            if (!IsSymbolName(name))
+            {
+                defined = undefined = [];
+                error = $"Unknown define '{entry}': give a symbol such as UNITY_IOS, or !UNITY_EDITOR to leave one out.";
+                return false;
+            }
+
+            (isRemoval ? remove : add).Add(name);
+        }
+
+        if (add.Intersect(remove, StringComparer.Ordinal).FirstOrDefault() is { } both)
+        {
+            defined = undefined = [];
+            error = $"defines both adds and leaves out {both}.";
+            return false;
+        }
+
+        defined = [.. add.Distinct(StringComparer.Ordinal)];
+        undefined = [.. remove.Distinct(StringComparer.Ordinal)];
+        error = null;
+        return true;
+    }
+
+    // What `#define` takes: an identifier other than true and false.
+    private static bool IsSymbolName(string name) => name is not ("true" or "false") && SyntaxFacts.IsValidIdentifier(name);
 
     /// <summary>Whether a diagnostic id passes the <see cref="Ids"/> filter.</summary>
     public bool MatchesId(string id)

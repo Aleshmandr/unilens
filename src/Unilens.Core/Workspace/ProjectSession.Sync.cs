@@ -319,7 +319,8 @@ public sealed partial class ProjectSession
     /// <summary>
     /// Points the watcher at the folders whose project files <paramref name="model"/> depends on besides the root. A
     /// borrowed project file written before its folder was watched produced no event, so those of a folder watched only
-    /// now are checked at the next sync.
+    /// now are checked at the next sync, and so are the assemblies of a <c>Library/ScriptAssemblies/</c> folder watched
+    /// only now (Unity may have deleted and written it again while the model was being read).
     /// </summary>
     private void WatchProjectFileFolders(ProjectModel model)
     {
@@ -333,6 +334,22 @@ public sealed partial class ProjectSession
         foreach (string file in model.FileStamps.Keys.Where(file => added.Contains(Path.GetDirectoryName(file) ?? string.Empty, PathComparer.Instance)))
         {
             Watcher.MarkDirty(file);
+        }
+
+        foreach (string folder in added.Where(f => Watcher.IsScriptAssembliesFolder(f) && Directory.Exists(f)))
+        {
+            try
+            {
+                foreach (string assembly in Directory.EnumerateFiles(folder, "*.dll"))
+                {
+                    Watcher.MarkDirty(PathUtilities.Normalize(assembly));
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // The load must not fail on a folder Unity is rewriting: the next sync rescans.
+                Watcher.MarkOverflow();
+            }
         }
     }
 

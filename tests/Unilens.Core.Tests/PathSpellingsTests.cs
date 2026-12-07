@@ -103,6 +103,7 @@ public sealed class PathSpellingsTests
     [InlineData("/c", @"C:\")]
     [InlineData("/mnt/c/Users/dev/Game/Assets/A.cs", @"C:\Users\dev\Game\Assets\A.cs")]
     [InlineData("/mnt/e", @"E:\")]
+    [InlineData("/cygdrive/c/Users/dev/Game", @"C:\Users\dev\Game")]
     public void ReadsGitBashAndWslDrivePathsOnWindows(string posix, string windows) =>
         Assert.Equal(OperatingSystem.IsWindows() ? windows : posix, PathUtilities.FromPosixDrivePath(posix));
 
@@ -111,6 +112,7 @@ public sealed class PathSpellingsTests
     [InlineData("/mnt")]
     [InlineData("/mnt/")]
     [InlineData("/mnt/cd/Users")]
+    [InlineData("/cygdrive")]
     [InlineData("/Users/dev")]
     [InlineData("/")]
     [InlineData("//server/share")]

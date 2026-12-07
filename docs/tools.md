@@ -18,9 +18,9 @@ projects, about 2,800 C# files) unless they say otherwise, and are shortened whe
   columns. Every list has a `limit` and ends with `… and N more` when it is cut.
 - **Paths in arguments** may be relative to the project root or absolute. On Windows these spellings of
   `C:\Users\you\GameProject\Assets\Player.cs` all work: either slash (`C:/Users/…`), any case, 8.3 short names
-  (`C:\Users\you\GAMEPR~1\…`), the `\\?\C:\…` prefix, and the paths of Git Bash (`/c/Users/…`) and WSL
-  (`/mnt/c/Users/…`). A path that starts with a single `\` lies on the project root's drive. `/C:/…` and
-  `/cygdrive/c/…` are not understood. Output paths always use forward slashes.
+  (`C:\Users\you\GAMEPR~1\…`), the `\\?\C:\…` prefix, and the paths of Git Bash (`/c/Users/…`), WSL
+  (`/mnt/c/Users/…`) and Cygwin (`/cygdrive/c/Users/…`). A path that starts with a single `\` lies on the project
+  root's drive. `/C:/…` is not understood. Output paths always use forward slashes.
 - **Expected problems are answers, not errors**: an unknown or ambiguous symbol, a file outside the project or not
   there (a relative path is named with the project root it was taken from), a project that is still loading, a
   project without loaded C# (`Unilens has no C# loaded for <root>: …`, for example a fresh clone Unity has not
@@ -363,6 +363,7 @@ file name, so the hook shows it.
 | `includeDependents` | bool | false | File scope: also check the files that use declarations of these files that changed since the last check; errors only |
 | `timeBudgetMs` | int | 5000 for dependents; no limit for solution | Time the dependents check may take. In solution scope, projects after the first are skipped once it is spent. What was not checked is reported (`checked N of M dependent files within 5 s`). |
 | `ids` | string[] | all | Only these diagnostic ids; a trailing `*` matches a prefix (`IDE*`) |
+| `defines` | string[] | – | Preprocessor symbols to define besides the projects' own, and `!NAME` to leave one out: `["UNITY_IOS", "!UNITY_ANDROID", "!UNITY_EDITOR"]` compiles the `#if` branches an iOS player takes. See [Other build targets](#other-build-targets). |
 | `limit` | int | 100 | Most diagnostics listed; 0 lists all |
 
 Output: a summary line, then one entry per diagnostic, `path:line:col  severity ID: message`, with the trimmed
@@ -424,6 +425,45 @@ Assets/Packages/Firevox/Firevox/Editor/VoxModelAssetDragAndDrop.cs:105:32  warni
 
 File scope misses the few compiler warnings that Roslyn reports only for a whole compilation (CS0169, CS0414,
 CS0649: unused or unassigned fields); scope `project` includes them.
+
+#### Other build targets
+
+Unity writes its project files with the preprocessor symbols of the editor's active build target, so code under
+`#if UNITY_IOS` is plain text to the compiler while that target is Android, and code under `#if !UNITY_EDITOR`
+always is. A clean answer for such a file says so on its second line: how many lines are in branches that other
+symbols switch on, and for each branch the fewest symbols to change for it to compile (the `#if`s around it
+included), in the form `defines` takes. Branches of another Unity version (`#if !UNITY_2021_1_OR_NEWER`) and
+`#if false` are not counted.
+
+```
+No diagnostics (errors, warnings) in Assets/Scripts/Accounts/GameCenterSignIn.cs
+Not compiled: 114 lines in inactive #if branches; to check them, pass defines [UNITY_IOS].
+```
+
+Several sets are listed as `one call each: [UNITY_ANDROID, !UNITY_EDITOR]; [UNITY_IOS]`: two branches of one `#if`
+chain never compile together.
+
+`defines` adds symbols to every project of the request and leaves out those written `!NAME`, on a copy of the
+workspace: the session and its next answers keep the projects' own symbols. An entry may hold several, separated
+by `;` as in `DefineConstants`. Only the projects a request compiles are parsed and compiled again (about a second
+for a file of a large `Assembly-CSharp`). Symbols that the project's Player settings define for one platform only
+(`ProjectSettings/ProjectSettings.asset`, `scriptingDefineSymbols`) are named like any other. A symbol to leave
+out that no project defines is named at the end of the answer: a misspelt one changes nothing. A clean answer with
+`defines` names the symbols to add to them for the branches still inactive, never one the request already sets.
+
+Only the symbols change. References stay those of the editor's build target, so a type that only a plugin of the
+other platform provides is reported missing, and package assemblies that Unity compiled are used as they are.
+Editor assemblies get the same symbols, though Unity builds no player from them.
+
+```json
+{"file": "Assets/Scripts/Accounts/GameCenterSignIn.cs", "defines": ["UNITY_IOS", "!UNITY_ANDROID", "!UNITY_EDITOR"]}
+```
+```
+No diagnostics (errors, warnings; defines UNITY_IOS, !UNITY_ANDROID, !UNITY_EDITOR) in Assets/Scripts/Accounts/GameCenterSignIn.cs
+```
+
+With `defines`, `includeDependents` checks no dependents, because their baseline is the code as Unity compiles it;
+scope `project` with the same `defines` checks whole assemblies.
 
 ## Refactoring
 

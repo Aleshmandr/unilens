@@ -33,11 +33,12 @@ internal sealed class DiagnosticCollector
 
     /// <summary>
     /// The diagnostics of one document: the compiler's for its syntax tree and, with <paramref name="includeAnalyzers"/>,
-    /// the analyzers' with suppressors applied to both. Suppressed diagnostics are left out.
+    /// the analyzers' with suppressors applied to both. Suppressed diagnostics are left out. Without
+    /// <paramref name="cache"/> the analysis is neither taken from the cache nor kept, as for a solution made for one request.
     /// </summary>
-    public async Task<ImmutableArray<Diagnostic>> GetDocumentDiagnosticsAsync(Document document, bool includeAnalyzers, CancellationToken cancellationToken)
+    public async Task<ImmutableArray<Diagnostic>> GetDocumentDiagnosticsAsync(Document document, bool includeAnalyzers, bool cache, CancellationToken cancellationToken)
     {
-        CompilationWithAnalyzers? analyzed = includeAnalyzers ? await GetAnalyzedAsync(document.Project, cancellationToken).ConfigureAwait(false) : null;
+        CompilationWithAnalyzers? analyzed = includeAnalyzers ? await GetAnalyzedAsync(document.Project, cache, cancellationToken).ConfigureAwait(false) : null;
         SyntaxTree? tree = await document.GetSyntaxTreeAsync(cancellationToken).ConfigureAwait(false);
         if (analyzed is null || tree is null || !analyzed.Compilation.ContainsSyntaxTree(tree))
         {
@@ -59,10 +60,13 @@ internal sealed class DiagnosticCollector
         return Clean(diagnostics, tree);
     }
 
-    /// <summary>The diagnostics of a whole project, compiler only or with analyzers and suppressors.</summary>
-    public async Task<ImmutableArray<Diagnostic>> GetProjectDiagnosticsAsync(Project project, bool includeAnalyzers, CancellationToken cancellationToken)
+    /// <summary>
+    /// The diagnostics of a whole project, compiler only or with analyzers and suppressors; <paramref name="cache"/> as for
+    /// <see cref="GetDocumentDiagnosticsAsync"/>.
+    /// </summary>
+    public async Task<ImmutableArray<Diagnostic>> GetProjectDiagnosticsAsync(Project project, bool includeAnalyzers, bool cache, CancellationToken cancellationToken)
     {
-        CompilationWithAnalyzers? analyzed = includeAnalyzers ? await GetAnalyzedAsync(project, cancellationToken).ConfigureAwait(false) : null;
+        CompilationWithAnalyzers? analyzed = includeAnalyzers ? await GetAnalyzedAsync(project, cache, cancellationToken).ConfigureAwait(false) : null;
         if (analyzed is not null)
         {
             return Clean(await analyzed.GetAllDiagnosticsAsync(cancellationToken).ConfigureAwait(false), tree: null);
@@ -81,7 +85,7 @@ internal sealed class DiagnosticCollector
             : [.. model.GetDiagnostics(cancellationToken: cancellationToken).Where(d => d.Severity == DiagnosticSeverity.Error && !d.IsSuppressed)];
     }
 
-    private async Task<CompilationWithAnalyzers?> GetAnalyzedAsync(Project project, CancellationToken cancellationToken)
+    private async Task<CompilationWithAnalyzers?> GetAnalyzedAsync(Project project, bool cache, CancellationToken cancellationToken)
     {
         Compilation? compilation = await project.GetCompilationAsync(cancellationToken).ConfigureAwait(false);
         if (compilation is null)
@@ -91,7 +95,7 @@ internal sealed class DiagnosticCollector
 
         lock (_lock)
         {
-            if (_analyzed.TryGetValue(project.Id, out (Compilation Source, CompilationWithAnalyzers Analyzed) cached) && ReferenceEquals(cached.Source, compilation))
+            if (cache && _analyzed.TryGetValue(project.Id, out (Compilation Source, CompilationWithAnalyzers Analyzed) cached) && ReferenceEquals(cached.Source, compilation))
             {
                 return cached.Analyzed;
             }
@@ -117,6 +121,11 @@ internal sealed class DiagnosticCollector
             logAnalyzerExecutionTime: false,
             reportSuppressedDiagnostics: false);
         CompilationWithAnalyzers created = compilation.WithAnalyzers(analyzers, options);
+        if (!cache)
+        {
+            return created;
+        }
+
         lock (_lock)
         {
             // A newer compilation may have been cached meanwhile; either is right for its own request. Projects gone

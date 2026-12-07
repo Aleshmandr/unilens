@@ -470,6 +470,129 @@ public sealed class DiagnosticsServiceTests : IDisposable
         Assert.Equal("No project named 'Gameplay'. Loaded projects: Assembly-CSharp, Game.Logic", result);
     }
 
+    [Fact]
+    public async Task CodeOfAnotherBuildTargetIsCountedAsNotCompiledAndDefinesCheckIt()
+    {
+        (ProjectSession session, DiagnosticsService service) = await LoadAsync();
+        const string GameCenter = "Assets/Scripts/GameCenter.cs";
+        _fixture.WriteText(
+            GameCenter,
+            "#if UNITY_IOS\nnamespace Game\n{\n    public static class GameCenter\n    {\n        public static int SignIn() => Missing;\n    }\n}\n#endif\n");
+
+        string editor = await CallAsync(session, service, new DiagnosticsRequest { Files = [GameCenter] });
+        string ios = await CallAsync(session, service, new DiagnosticsRequest { Files = [GameCenter], DefinedSymbols = ["UNITY_IOS"] });
+        string iosProject = await CallAsync(
+            session, service, new DiagnosticsRequest { Scope = DiagnosticsScope.Project, Files = [GameCenter], IncludeAnalyzers = false, DefinedSymbols = ["UNITY_IOS"] });
+        string editorAgain = await CallAsync(session, service, new DiagnosticsRequest { Files = [GameCenter] });
+
+        Assert.Equal(
+            """
+            No diagnostics (errors, warnings) in Assets/Scripts/GameCenter.cs
+            Not compiled: 7 lines in inactive #if branches; to check them, pass defines [UNITY_IOS].
+            """.ReplaceLineEndings("\n"),
+            editor);
+        Assert.Equal(
+            """
+            1 error in Assets/Scripts/GameCenter.cs
+            Assets/Scripts/GameCenter.cs:6:39  error CS0103: The name 'Missing' does not exist in the current context
+                public static int SignIn() => Missing;
+            """.ReplaceLineEndings("\n"),
+            ios);
+        Assert.Contains("Assets/Scripts/GameCenter.cs:6:39  error CS0103", iosProject, StringComparison.Ordinal);
+        // The session's own solution keeps the projects' symbols.
+        Assert.Equal(editor, editorAgain);
+    }
+
+    [Fact]
+    public async Task DefinesLeaveOutSymbolsAndAnElseBranchNamesWhatSwitchesItOn()
+    {
+        (ProjectSession session, DiagnosticsService service) = await LoadAsync();
+        const string Platform = "Assets/Scripts/Platform.cs";
+        _fixture.WriteText(
+            Platform,
+            "namespace Game\n{\n    public static class Platform\n    {\n#if UNITY_EDITOR\n        public static int Build() => 1;\n#else\n" +
+            "        public static int Build() => Missing;\n#endif\n#if UNITY_ANDROID\n        public static int Store() => 1;\n#elif UNITY_IOS\n" +
+            "        public static int Store() => 2;\n#endif\n    }\n}\n");
+
+        string editor = await CallAsync(session, service, new DiagnosticsRequest { Files = [Platform] });
+        string player = await CallAsync(session, service, new DiagnosticsRequest { Files = [Platform], UndefinedSymbols = ["UNITY_EDITOR"] });
+
+        Assert.Equal(
+            """
+            No diagnostics (errors, warnings) in Assets/Scripts/Platform.cs
+            Not compiled: 3 lines in inactive #if branches; to check them, pass defines, one call each: [!UNITY_EDITOR]; [UNITY_ANDROID]; [UNITY_IOS].
+            """.ReplaceLineEndings("\n"),
+            editor);
+        Assert.StartsWith(
+            """
+            1 error in Assets/Scripts/Platform.cs
+            Assets/Scripts/Platform.cs:8:38  error CS0103: The name 'Missing' does not exist in the current context
+            """.ReplaceLineEndings("\n"),
+            player);
+    }
+
+    [Fact]
+    public async Task WithDefinesTheSummaryNamesThemAndTheDependentsAreNotChecked()
+    {
+        (ProjectSession session, DiagnosticsService service) = await LoadAsync();
+
+        string result = await CallAsync(session, service, Dependents("Assets/Scripts/Quiet.cs") with { DefinedSymbols = ["UNITY_IOS"], UndefinedSymbols = ["UNITY_EDITOR"] });
+
+        Assert.Equal(
+            "No diagnostics (errors, warnings; defines UNITY_IOS, !UNITY_EDITOR) in Assets/Scripts/Quiet.cs; dependents are not checked with " +
+            "defines (scope 'project' checks whole assemblies)",
+            result);
+    }
+
+    [Fact]
+    public async Task ConditionsAreEvaluatedForTheFewestSymbolsThatSwitchABranchOn()
+    {
+        (ProjectSession session, DiagnosticsService service) = await LoadAsync();
+        const string Conditions = "Assets/Scripts/Conditions.cs";
+        _fixture.WriteText(
+            Conditions,
+            "namespace Game\n{\n    public static class Conditions\n    {\n" +
+            "#if UNITY_ANDROID && !UNITY_EDITOR\n        public static int A() => 1;\n#endif\n" +
+            "#if (UNITY_IOS || UNITY_ANDROID) && DEVELOPMENT_BUILD\n        public static int B() => 1;\n#elif DEBUG\n        public static int B() => 2;\n#endif\n" +
+            "#if UNITY_EDITOR\n        public static int C() => 1;\n#elif UNITY_IOS\n        public static int C() => 2;\n#endif\n" +
+            "#if UNITY_6000_1_OR_NEWER || false\n        public static int D() => 1;\n#endif\n" +
+            "#if DEVELOPMENT_BUILD || UNITY_EDITOR\n#if UNITY_EDITOR\n        public static int E() => 1;\n#else\n        public static int E() => 2;\n#endif\n#endif\n    }\n}\n");
+
+        string editor = await CallAsync(session, service, new DiagnosticsRequest { Files = [Conditions] });
+        string ios = await CallAsync(session, service, new DiagnosticsRequest { Files = [Conditions], DefinedSymbols = ["UNITY_IOS", "DEVELOPMENT_BUILD"] });
+
+        // Another Unity version and #if false are not counted: no defines switch them on. The #else inside
+        // #if DEVELOPMENT_BUILD || UNITY_EDITOR is compiled only while that #if is taken too.
+        Assert.Equal(
+            """
+            No diagnostics (errors, warnings) in Assets/Scripts/Conditions.cs
+            Not compiled: 4 lines in inactive #if branches; to check them, pass defines, one call each: [UNITY_ANDROID, !UNITY_EDITOR]; [UNITY_IOS, DEVELOPMENT_BUILD]; [!UNITY_EDITOR, UNITY_IOS]; [DEVELOPMENT_BUILD, !UNITY_EDITOR].
+            """.ReplaceLineEndings("\n"),
+            editor);
+        // The symbols of the request stay as it sets them; the branch it switches off (#elif DEBUG) is not counted.
+        Assert.Equal(
+            """
+            No diagnostics (errors, warnings; defines UNITY_IOS, DEVELOPMENT_BUILD) in Assets/Scripts/Conditions.cs
+            Not compiled with these defines: 3 lines in inactive #if branches; to check them, add to defines, one call each: [UNITY_ANDROID, !UNITY_EDITOR]; [!UNITY_EDITOR].
+            """.ReplaceLineEndings("\n"),
+            ios);
+    }
+
+    [Fact]
+    public async Task LeavingOutASymbolNoProjectDefinesIsNamed()
+    {
+        (ProjectSession session, DiagnosticsService service) = await LoadAsync();
+
+        string result = await CallAsync(session, service, new DiagnosticsRequest { Files = ["Assets/Scripts/Quiet.cs"], UndefinedSymbols = ["UNITY_EDITR", "UNITY_EDITOR"] });
+
+        Assert.Equal(
+            """
+            No diagnostics (errors, warnings; defines !UNITY_EDITR, !UNITY_EDITOR) in Assets/Scripts/Quiet.cs
+            No project defines UNITY_EDITR: leaving it out changes nothing.
+            """.ReplaceLineEndings("\n"),
+            result);
+    }
+
     // A slow CI runner (macOS on Intel) can spend more than the default 5 s on the first dependents check; the tests
     // that are about the budget set their own.
     private static DiagnosticsRequest Dependents(string file) => new() { Files = [file], IncludeDependents = true, TimeBudget = TimeSpan.FromMinutes(2) };

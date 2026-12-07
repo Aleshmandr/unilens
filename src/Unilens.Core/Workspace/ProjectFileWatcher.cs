@@ -468,9 +468,10 @@ public sealed class ProjectFileWatcher : IDisposable
             return true;
         }
 
-        // A deleted or renamed path may have been a folder; a created folder may hold scripts.
+        // A deleted or renamed path may have been a folder; a created folder may hold scripts. A folder's Changed event
+        // never gets here (see OnChange).
         return kind is FileChangeKind.Deleted or FileChangeKind.Renamed
             ? !extension.Equals(".meta", StringComparison.OrdinalIgnoreCase)
-            : Directory.Exists(path);
+            : kind == FileChangeKind.Created && Directory.Exists(path);
     }
 }

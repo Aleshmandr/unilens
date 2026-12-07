@@ -38,9 +38,10 @@ public static class PathUtilities
     }
 
     /// <summary>
-    /// On Windows, the Windows path of a drive path as Git Bash (<c>/c/Users/x</c>) or WSL (<c>/mnt/c/Users/x</c>) spells
-    /// it: <c>C:\Users\x</c>. An agent working in Git Bash passes such paths, which Windows would otherwise read as
-    /// <c>\c\Users\x</c> on the current drive. Any other path, and every path on other systems, is returned as it is.
+    /// On Windows, the Windows path of a drive path as Git Bash (<c>/c/Users/x</c>), WSL (<c>/mnt/c/Users/x</c>) or
+    /// Cygwin (<c>/cygdrive/c/Users/x</c>) spells it: <c>C:\Users\x</c>. An agent working in Git Bash passes such paths,
+    /// which Windows would otherwise read as <c>\c\Users\x</c> on the current drive. Any other path, and every path on
+    /// other systems, is returned as it is.
     /// </summary>
     public static string FromPosixDrivePath(string path)
     {
@@ -49,8 +50,10 @@ public static class PathUtilities
             return path;
         }
 
-        // The slash before the drive letter: /c/… or /mnt/c/….
-        int slash = path.StartsWith("/mnt/", StringComparison.Ordinal) ? "/mnt".Length : 0;
+        // The slash before the drive letter: /c/…, /mnt/c/… or /cygdrive/c/….
+        int slash = path.StartsWith("/mnt/", StringComparison.Ordinal) ? "/mnt".Length
+            : path.StartsWith("/cygdrive/", StringComparison.Ordinal) ? "/cygdrive".Length
+            : 0;
         int letter = slash + 1;
         int rest = letter + 1;
         if (path.Length < rest || !char.IsAsciiLetter(path[letter]) || (path.Length > rest && path[rest] != '/' && path[rest] != '\\'))

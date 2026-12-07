@@ -199,17 +199,19 @@ internal sealed class DaemonServer
     /// <summary>
     /// Stops accepting connections. Closing the listener removes the socket file at once, while the daemon still holds the
     /// lock for up to a minute to finish its requests and writes; a client that then finds no socket file would take the
-    /// daemon for one that lost its socket and end it. So the instance file says <c>stopping</c> first.
+    /// daemon for one that lost its socket and end it. So the instance file says <c>stopping</c> first; when it cannot, it
+    /// is deleted, and clients leave a daemon without one alone.
     /// </summary>
     internal static void StopListening(Socket listener, InstanceInfo instance, string instanceFile, ILogger logger)
     {
         try
         {
-            (instance with { Stopping = true }).Write(instanceFile);
+            (instance with { Stopping = true, StoppingSince = DateTimeOffset.UtcNow }).Write(instanceFile);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            logger.LogWarning("Cannot mark the instance file {File} as stopping: {Message}", instanceFile, exception.Message);
+            logger.LogWarning("Cannot mark the instance file {File} as stopping, so it is deleted: {Message}", instanceFile, exception.Message);
+            TryDelete(instanceFile);
         }
 
         listener.Close();

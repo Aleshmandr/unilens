@@ -62,8 +62,7 @@ jobs:
       matrix:
         include:
           - { rid: win-x64, os: windows-2025 }
-          # Arm64 joins once win-x64 is green (docs/windows.md, step 3 of the order of work).
-          # - { rid: win-arm64, os: windows-11-arm }
+          - { rid: win-arm64, os: windows-11-arm }
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read

@@ -79,8 +79,9 @@ public sealed class DaemonClientTests : IDisposable
     [Fact(Timeout = TestTimeouts.Connection)]
     public async Task SignalsAnUnreachableDaemonThatHoldsTheLock()
     {
-        // On Windows the client ends it, after checking that its executable is a daemon's; this one stands in.
-        DaemonClient client = new(_client.Identity, _paths) { IsDaemonExecutable = _ => true };
+        // On Windows the client ends it once it has had time to stop by itself, after checking that its executable is a
+        // daemon's; this one stands in.
+        DaemonClient client = new(_client.Identity, _paths) { IsDaemonExecutable = _ => true, OrphanGrace = TimeSpan.FromMilliseconds(500) };
         using Process daemon = StartLongRunningProcess();
         try
         {
@@ -140,6 +141,64 @@ public sealed class DaemonClientTests : IDisposable
             }
 
             Assert.False(daemon.WaitForExit(TimeSpan.FromSeconds(1)));
+        }
+        finally
+        {
+            if (!daemon.HasExited)
+            {
+                daemon.Kill();
+            }
+        }
+    }
+
+    [Fact(Timeout = TestTimeouts.Connection)]
+    public async Task EndsADaemonThatHasBeenStoppingForLongerThanAStopTakes()
+    {
+        DaemonClient client = new(_client.Identity, _paths) { IsDaemonExecutable = _ => true, OrphanGrace = TimeSpan.Zero, ExecutablePath = null };
+        using Process daemon = StartLongRunningProcess();
+        try
+        {
+            WriteInstance(daemon.Id, DateTimeOffset.UtcNow.AddSeconds(1), stopping: true, stoppingSince: DateTimeOffset.UtcNow - InstanceInfo.StoppingBound);
+            using (HoldLock())
+            {
+                await client.StopAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
+            }
+
+            Assert.True(daemon.WaitForExit(TimeSpan.FromSeconds(5)));
+        }
+        finally
+        {
+            if (!daemon.HasExited)
+            {
+                daemon.Kill();
+            }
+        }
+    }
+
+    [Fact(Timeout = TestTimeouts.Connection)]
+    public async Task LeavesAnUnreachableDaemonThatStopsWithinTheGraceAloneOnWindows()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        DaemonClient client = new(_client.Identity, _paths) { IsDaemonExecutable = _ => true, OrphanGrace = TimeSpan.FromSeconds(5), ExecutablePath = null };
+        using Process daemon = StartLongRunningProcess();
+        try
+        {
+            DateTimeOffset started = DateTimeOffset.UtcNow.AddSeconds(1);
+            WriteInstance(daemon.Id, started);
+            using (HoldLock())
+            {
+                Task<bool> stop = client.StopAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
+                // The daemon notices that its socket is gone and marks itself stopping, as it does every 5 s.
+                await Task.Delay(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
+                WriteInstance(daemon.Id, started, stopping: true, stoppingSince: DateTimeOffset.UtcNow);
+                await stop;
+            }
+
+            Assert.False(daemon.HasExited);
         }
         finally
         {
@@ -417,8 +476,8 @@ public sealed class DaemonClientTests : IDisposable
     }
 
     // This build's version: a client asks an older daemon to stop before anything else.
-    private void WriteInstance(int processId, DateTimeOffset startTime, bool stopping = false) =>
-        new InstanceInfo(processId, _client.Identity.ProjectRoot, BuildInfo.Version, _paths.SocketPath(_client.Identity.Id), startTime, stopping)
+    private void WriteInstance(int processId, DateTimeOffset startTime, bool stopping = false, DateTimeOffset? stoppingSince = null) =>
+        new InstanceInfo(processId, _client.Identity.ProjectRoot, BuildInfo.Version, _paths.SocketPath(_client.Identity.Id), startTime, stopping, stoppingSince)
             .Write(_paths.InstanceFile(_client.Identity.Id));
 
     private FileStream HoldLock() => new(_paths.LockFile(_client.Identity.Id), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);

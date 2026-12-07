@@ -36,8 +36,7 @@ IDE gives a person:
   - macOS 15 or later, on Apple silicon or Intel;
   - Linux on x64 or Arm64 with glibc 2.27 or later. There is no release build for musl (Alpine); build from source
     there with `UNILENS_RID=linux-musl-x64 scripts/install.sh` (or `linux-musl-arm64`);
-  - Windows 10 or 11 on x64 or Arm64, from version 0.2.0. Until that release, install from source on Windows
-    ([Windows](#windows)).
+  - Windows 10 (version 1903 or later) or 11, on x64 or Arm64.
 
   These are the limits of .NET 10, which every build carries: its
   [list of supported OS versions](https://github.com/dotnet/core/blob/main/release-notes/10.0/supported-os.md) names
@@ -308,7 +307,7 @@ The hook is specific to Claude Code. In other clients, ask the agent to call `ge
 | `call_hierarchy` | Incoming and outgoing calls as a tree |
 | `symbol_info` | Signature, docs, base types, serialized fields, script GUID |
 | `file_outline` | The members of a file with their lines |
-| `get_diagnostics` | Compiler and analyzer diagnostics of a file, its dependents, a project or the solution |
+| `get_diagnostics` | Compiler and analyzer diagnostics of a file, its dependents, a project or the solution, also as another build target compiles them (`#if UNITY_IOS`) |
 | `rename_symbol` | Unity-aware rename with preview |
 | `safe_delete` | Delete a type or member only when neither code nor assets use it |
 | `organize_usings`, `format_document` | Unused usings and formatting by `.editorconfig` |

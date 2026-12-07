@@ -665,7 +665,7 @@ function Complete-Launcher($Run, [byte[]]$InputBytes, [int]$TimeoutSeconds = 150
     }
     $exited = $Run.Process.WaitForExit($TimeoutSeconds * 1000)
     if (-not $exited) {
-        & taskkill.exe /T /F /PID $Run.Process.Id 2>&1 | Out-Null
+        Stop-Tree $Run.Process.Id
         $Run.Process.WaitForExit()
     }
     # From the process's own start and exit, so that waiting for other runs does not count.
@@ -855,6 +855,9 @@ function Start-Sleeper([string]$Program, [int]$Seconds) {
 }
 
 function Stop-Tree([int]$ProcessId) {
+    # Windows PowerShell 5.1 makes a redirected stderr line a terminating error under 'Stop'; taskkill writes one
+    # when the process has exited.
+    $ErrorActionPreference = 'Continue'
     & taskkill.exe /T /F /PID $ProcessId 2>&1 | Out-Null
 }
 
@@ -1747,3 +1750,4 @@ Write-Output "$($PSVersionTable.PSEdition) $($PSVersionTable.PSVersion): $($scri
 if ($script:failures -ne 0) {
     exit 1
 }
+exit 0

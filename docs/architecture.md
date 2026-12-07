@@ -59,8 +59,8 @@ connections over a local socket. Every connection is an independent MCP server i
   are not resolved to their targets: agents pass absolute paths on those drives as they are, and these would then lie
   outside the root. So a folder reached through such a drive and through its target gets two daemons.
 - **Files.** Under the state root `~/.unilens/` (override: `UNILENS_HOME`; `%USERPROFILE%\.unilens` on Windows):
-  - `instances/<id>.json`: pid, project root, Unilens version, socket path, start time, and `"stopping": true` once
-    the daemon has begun to stop (see Shutdown). Clients read it with `FileShare.ReadWrite | FileShare.Delete`. The
+  - `instances/<id>.json`: pid, project root, Unilens version, socket path, start time, and `"stopping": true` with
+    `stoppingSince` once the daemon has begun to stop (see Shutdown). Clients read it with `FileShare.ReadWrite | FileShare.Delete`. The
     daemon writes it to a temporary file and renames that over it; Windows refuses that rename while any program
     holds the file open (a client reading it, a virus scanner), so there it is tried again for about a second;
   - `instances/<id>.lock`: held exclusively while the daemon runs, so only one daemon starts per project. The
@@ -127,9 +127,11 @@ connections over a local socket. Every connection is an independent MCP server i
 - **Shutdown.** After `idleTimeout` (default 30 minutes) with no open connection, on `unilens stop`, when its
   version is older than a client's (the client asks it to stop and starts its own), or when its socket file
   disappears (a cleaned temporary folder; checked every 5 seconds), since no client could reach it while it kept
-  the lock. It writes `"stopping": true` into its instance file and then stops accepting connections; closing the
-  listener removes the socket file at once, while the daemon holds the lock for up to a minute more, so the mark
-  keeps clients from taking it for an orphan (see A daemon that cannot be reached). It answers no new request (they
+  the lock. It writes `"stopping": true` and the time into its instance file (or deletes the file when it cannot)
+  and then stops accepting connections; closing the listener removes the socket file at once, while the daemon holds
+  the lock for up to a minute more, so the mark keeps clients from taking it for an orphan (see A daemon that cannot
+  be reached). The mark counts for 90 seconds, longer than a stop takes; a daemon still holding the lock after that
+  hangs, and is ended like an orphan. It answers no new request (they
   are not run, so they are safe to send again), and waits up to 10 seconds for the requests in flight to send their
   answers before it closes the connections, so a refactoring that is writing files reports what it wrote. It does
   not wait for a
@@ -159,8 +161,9 @@ stdin, direct children included even when they left its job. So on Windows the c
   (0, 1 or 2, see Startup); otherwise with 3.
 - On 3 the client finds the daemon as the starter's child while it still holds the starter's handle (so the pid
   names that starter alone), and waits on the daemon's handle, so a daemon that fails later ends the wait at once.
-  When the daemon is already gone, the lock tells which ending it was: held, another daemon runs (as code 0); free,
-  it failed (as code 1).
+  When the daemon is already gone, its code is lost, and the client goes on as for code 0: it waits while the lock
+  is held and starts a daemon again once it is free. The lock cannot tell the two endings apart, since another
+  daemon may let go of it at any moment; a daemon that failed costs one more start.
 
 The daemon's parent has exited, so it belongs to no process tree that is ended later. `setsid` has no counterpart;
 the daemon does nothing to detach itself.
@@ -237,11 +240,13 @@ milliseconds.
   ended, never a later program that reused the pid, and never a daemon that is stopping: a stopping daemon has no
   socket file either, so the client reads the instance file again after it found the socket gone, and leaves the
   daemon alone when the file is gone, says `stopping`, or names another pid or start time. On macOS and Linux the
-  client sends SIGTERM. Windows has no signals: the client opens the process once, checks on that handle that it has
-  not exited, that it was created no later than 2 seconds after the start time of the instance file, and that its
-  executable is `unilens` or the client's own (the `dotnet` host of a development run), since Windows reuses a pid
-  soon; then it ends that process alone (`TerminateProcess`) and waits up to 5 seconds for it, so the lock is free
-  when the new daemon starts.
+  client sends SIGTERM. Windows has no signals, and ending a process cuts off whatever it is doing: the orphan still
+  serves the sessions it had and may be in a write. So the client first waits up to 7 seconds for it to notice that
+  its socket is gone (it checks every 5) and mark itself stopping. Then it opens the process once, checks on that
+  handle that it has not exited, that it was created no later than 2 seconds after the start time of the instance
+  file, and that its executable is `unilens` or the client's own (the `dotnet` host of a development run), since
+  Windows reuses a pid soon; then it ends that process alone (`TerminateProcess`) and waits up to 5 seconds for it,
+  so the lock is free when the new daemon starts.
 
 ### `unilens hook claude-post-tool-use`
 
@@ -330,8 +335,8 @@ or `[::1]` (tests). The platform comes from `UNILENS_RID`, else from `uname`; a 
 on a Mac with `hw.optional.arm64` the launcher still takes `osx-arm64`. Linux with musl is `linux-musl-<arch>`, for
 which no build is published: `getconf GNU_LIBC_VERSION` fails there, and `ldd --version` names musl or `/lib/ld-musl-*`
 exists. A system whose `getconf` knows glibc is glibc even with musl's loader installed, as Debian's `musl` package
-does. Other systems have no platform: the hook stays silent and `mcp` serves the stand-in. From 0.2.0 a release also
-holds `unilens-X.Y.Z-<rid>.zip` for `win-x64` and `win-arm64`, with the same single folder; the Windows launcher takes
+does. Other systems have no platform: the hook stays silent and `mcp` serves the stand-in. A release also holds
+`unilens-X.Y.Z-<rid>.zip` for `win-x64` and `win-arm64`, with the same single folder; the Windows launcher takes
 the platform from `IsWow64Process2`, since the launcher may run as emulated x64 on an Arm64 computer.
 
 **Data layout.** The data folder is `CLAUDE_PLUGIN_DATA` (`~/.claude/plugins/data/unilens-unilens`), which Claude Code
@@ -824,7 +829,7 @@ location of a symbol for output.
 - Plain text, one result per line: `Assets/Scripts/Foo.cs:42:13  <line text>`.
 - Paths relative to the project root, forward slashes, 1-based lines and columns.
 - Paths in arguments may be relative to the project root or absolute (`PathUtilities.ToFullPath`). On Windows they
-  may also use the spellings of Git Bash and WSL (`/c/Users/…`, `/mnt/c/Users/…`), `\\?\`, 8.3 short names, either
+  may also use the spellings of Git Bash, WSL and Cygwin (`/c/Users/…`, `/mnt/c/Users/…`, `/cygdrive/c/Users/…`), `\\?\`, 8.3 short names, either
   slash and any case; a path starting with a single `\` lies on the drive of the folder it is relative to, not the
   current drive. The same rule applies to `--project`, the hook's `file_path` and `cwd`, and the paths in git's
   worktree files; `CLAUDE_PROJECT_DIR` gets the Git Bash and WSL conversion. `/C:/…` and `/cygdrive/c/…` are not

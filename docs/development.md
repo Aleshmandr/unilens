@@ -267,14 +267,17 @@ echo '{"cwd": "/path/to/UnityProject", "tool_name": "Edit", "tool_input": {"file
 (`osx-arm64`, `osx-x64`, `linux-arm64` or `linux-x64`; override with `UNILENS_RID`) and installs it into
 `~/.unilens/bin` (override with `UNILENS_INSTALL_DIR`). It replaces the install folder as a whole and marks it with
 a `.unilens-install` file; it refuses a folder that is not empty and has neither that mark nor an earlier install
-(`unilens` next to `analyzers/`), so it never deletes the other files of a shared folder. By hand:
+(`unilens` next to `analyzers/`), so it does not delete the other files of a shared folder unless that folder also
+holds `unilens` and `analyzers/`. By hand:
 
 ```bash
 dotnet publish src/Unilens -c Release -r osx-arm64 --self-contained -o out/osx-arm64
 ```
 
 On Windows, `scripts\install.ps1` does the same for `win-x64` or `win-arm64` (by `IsWow64Process2`; override with
-`UNILENS_RID`) into `%USERPROFILE%\.unilens\bin` (override with `UNILENS_INSTALL_DIR`):
+`UNILENS_RID`) into `%USERPROFILE%\.unilens\bin` (override with `UNILENS_INSTALL_DIR`). It accepts only a missing or
+empty folder, or one with `.unilens-install`: no Windows install predates the mark. A copy stopped halfway, which
+has no mark yet, is accepted while the `.old` folder of the install it replaced has one.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1
@@ -391,10 +394,9 @@ fix, and that `unilens stop --all` leaves no process. `UNILENS_RID` selects the 
   `ubuntu-24.04` (x64): `check-release.sh`, the launcher tests (`/bin/sh` and `/bin/dash` on macOS, `/bin/sh`, which is
   dash, on Ubuntu), `dotnet test`, and `package.sh` with its install check. On `windows-2025`, in `pwsh`: the build,
   `dotnet test Unilens.slnx --timeout 20m`, `test-launcher.ps1`, `check-launcher-exe.ps1` and
-  `package.ps1 -Rid win-x64` with its install check (`win-arm64` on `windows-11-arm` is commented out until
-  `win-x64` is green). A last job runs `shellcheck` on the launcher and the scripts, checks that `plugin/bin/unilens`
-  has mode 100755 in git and `#!/bin/sh` as its first line (Claude Code runs it directly), and that `scripts/*.ps1`
-  are ASCII.
+  `package.ps1 -Rid win-x64` with its install check; the same for `win-arm64` on `windows-11-arm`. A last job runs
+  `shellcheck` on the launcher and the scripts, checks that `plugin/bin/unilens` has mode 100755 in git and
+  `#!/bin/sh` as its first line (Claude Code runs it directly), and that `scripts/*.ps1` are ASCII.
 - `.github/workflows/release.yml` runs on a pushed `v*` tag:
   1. `check`: `check-release.sh <tag> --notes`.
   2. `build`, on four runners: `osx-arm64` on `macos-26`, `osx-x64` on `macos-26-intel`, `linux-x64` on

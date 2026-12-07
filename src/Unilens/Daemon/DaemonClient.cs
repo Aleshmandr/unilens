@@ -47,6 +47,12 @@ internal sealed class DaemonClient
     /// </summary>
     internal Func<string, bool> IsDaemonExecutable { get; init; } = IsUnilensExecutable;
 
+    /// <summary>
+    /// On Windows, how long a daemon that lost its socket is given to notice it (it checks every 5 s) and stop by itself,
+    /// finishing what it still serves, before it is ended (tests shorten it).
+    /// </summary>
+    internal TimeSpan OrphanGrace { get; init; } = TimeSpan.FromSeconds(7);
+
     /// <summary>The instance file of the project's daemon, or <c>null</c>.</summary>
     public InstanceInfo? ReadInstance() => InstanceInfo.Read(Paths.InstanceFile(Identity.Id));
 
@@ -240,38 +246,56 @@ internal sealed class DaemonClient
 
     /// <summary>
     /// Sends SIGTERM to the daemon of an instance file when it holds the lock but its socket is gone, so no client can
-    /// reach it; on Windows, which has no signals, ends that process alone. Never a daemon that is stopping, which may be
-    /// finishing a write, nor a pid that now belongs to another program.
+    /// reach it; on Windows, which has no signals, ends that process alone once it has had <see cref="OrphanGrace"/> to
+    /// stop by itself. Never a daemon that is stopping, which may be finishing a write, nor a pid that now belongs to
+    /// another program.
     /// </summary>
     private async Task TerminateIfOrphanedAsync(InstanceInfo instance, CancellationToken cancellationToken)
     {
-        if (File.Exists(instance.SocketPath) || !IsDaemonRunning() || !IsProcessOf(instance))
-        {
-            return;
-        }
-
-        // A stopping daemon has no socket file either: closing its listener removed it. It marks its instance file before
-        // that, so the file read now, after the socket was seen gone, tells. A file that is gone or names another start
-        // belongs to a daemon that has just finished, or to the next one.
-        if (ReadInstance() is not { Stopping: false } current || current.ProcessId != instance.ProcessId || current.StartTime != instance.StartTime)
+        if (!IsProcessOf(instance) || !IsOrphaned(instance))
         {
             return;
         }
 
         if (OperatingSystem.IsWindows())
         {
+            // Ending a process is no signal it can handle: a daemon that lost its socket still serves the sessions it has
+            // and may be in a write. It stops by itself once it notices, which ends the wait.
+            Stopwatch waited = Stopwatch.StartNew();
+            while (waited.Elapsed < OrphanGrace)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken).ConfigureAwait(false);
+                if (!IsOrphaned(instance))
+                {
+                    return;
+                }
+            }
+
             // Checked again on the handle that ends it, with the executable too: a pid is reused soon on Windows.
             await WindowsProcesses.TerminateIfDaemonAsync(
-                current.ProcessId,
-                current.StartTime + StartTimeTolerance,
+                instance.ProcessId,
+                instance.StartTime + StartTimeTolerance,
                 IsDaemonExecutable,
                 TimeSpan.FromSeconds(5),
                 cancellationToken).ConfigureAwait(false);
             return;
         }
 
-        _ = Kill(current.ProcessId, SigTerm);
+        _ = Kill(instance.ProcessId, SigTerm);
     }
+
+    /// <summary>
+    /// Whether the daemon of <paramref name="instance"/> holds the lock without a socket file and is not stopping. A
+    /// stopping daemon has no socket file either: closing its listener removed it. It marks its instance file before that,
+    /// so the file read now, after the socket was seen gone, tells. A file that is gone or names another start belongs to
+    /// a daemon that has just finished, or to the next one.
+    /// </summary>
+    private bool IsOrphaned(InstanceInfo instance) =>
+        !File.Exists(instance.SocketPath)
+        && IsDaemonRunning()
+        && ReadInstance() is { IsStopping: false } current
+        && current.ProcessId == instance.ProcessId
+        && current.StartTime == instance.StartTime;
 
     /// <summary>
     /// Whether the pid of an instance file still names the daemon that wrote it: a process that started before the file
@@ -319,9 +343,11 @@ internal sealed class DaemonClient
             {
                 (int? exitCode, SafeProcessHandle? daemon, bool exited) = await DaemonStarter.StartAsync(startInfo, cancellationToken).ConfigureAwait(false);
 
-                // A daemon that ended just after the starter's window left no code to read. The lock tells the two endings
-                // apart: it found another daemon (0), whose socket is worth waiting for, or it failed (1), so stop waiting.
-                return new StartedDaemon(exitCode ?? (exited ? (IsDaemonRunning() ? 0 : 1) : null), daemon);
+                // A daemon that ended just after the starter's window left no code to read. Taken as 0, as when it found
+                // another daemon: the wait then goes on while the lock is held and starts a daemon again once it is free,
+                // which a failed start (1) only costs one more start. The lock alone cannot tell them apart: the other
+                // daemon may let go of it at any moment.
+                return new StartedDaemon(exitCode ?? (exited ? 0 : null), daemon);
             }
 
             Process? process = Process.Start(startInfo);

@@ -410,9 +410,10 @@ public sealed class InstancePaths
 
 /// <summary>
 /// The content of <c>instances/&lt;id&gt;.json</c>. <see cref="Stopping"/> (<c>"stopping": true</c>, written only once it
-/// is true) says that the daemon has begun to stop: it is set before the daemon closes its socket, which removes the socket
-/// file, and stays while the daemon finishes its requests and writes, so that clients do not take that daemon for one
-/// that lost its socket.
+/// is true) says that the daemon has begun to stop, at <see cref="StoppingSince"/>: it is set before the daemon closes its
+/// socket, which removes the socket file, and stays while the daemon finishes its requests and writes, so that clients do
+/// not take that daemon for one that lost its socket. It counts for <see cref="StoppingBound"/> at most (see
+/// <see cref="IsStopping"/>).
 /// </summary>
 public sealed record InstanceInfo(
     [property: JsonPropertyName("pid")] int ProcessId,
@@ -420,8 +421,19 @@ public sealed record InstanceInfo(
     [property: JsonPropertyName("version")] string Version,
     [property: JsonPropertyName("socket")] string SocketPath,
     [property: JsonPropertyName("startTime")] DateTimeOffset StartTime,
-    [property: JsonPropertyName("stopping"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Stopping = false)
+    [property: JsonPropertyName("stopping"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Stopping = false,
+    [property: JsonPropertyName("stoppingSince"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? StoppingSince = null)
 {
+    /// <summary>
+    /// The longest a daemon takes to stop: 10 s for its requests, 3 s for its connections and 60 s for a write that has
+    /// started, with a margin. A daemon still stopping after that hangs, and is ended like one that lost its socket.
+    /// </summary>
+    public static readonly TimeSpan StoppingBound = TimeSpan.FromSeconds(90);
+
+    /// <summary>Whether the daemon is stopping now: marked so, no longer ago than <see cref="StoppingBound"/>.</summary>
+    [JsonIgnore]
+    public bool IsStopping => Stopping && (StoppingSince is not { } since || DateTimeOffset.UtcNow - since < StoppingBound);
+
     /// <summary>How often <see cref="Write"/> tries to replace the file on Windows before it gives up.</summary>
     private const int MoveAttempts = 20;
 

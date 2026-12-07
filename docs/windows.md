@@ -418,7 +418,8 @@ The owner's answers of 2026-12-07.
      and of reconnection.
    - Done (step 5): the starter waits 300 ms and exits with the daemon's code (0, 1, 2) or with 3 while it runs; on 3
      the client follows the daemon through a handle it finds as the starter's child, and when that child is already
-     gone, the lock decides between 0 and 1. A daemon that stops marks its instance file `"stopping": true` before
+     gone, the client goes on as for 0 (the review found that the lock cannot tell 0 from 1: another daemon may let
+     go of it at any moment). A daemon that stops marks its instance file `"stopping": true` before
      it closes its socket, which deletes the socket file, so no client takes it for an orphan (a race the review
      found). A cold `call` for a project path with spaces and Cyrillic letters, with such an `UNILENS_HOME`, answered
      in 1950 ms, and the daemon's parent had exited. [22624 · .NET 11.0.0 · inside] The proxy still connects first.
@@ -468,7 +469,10 @@ The owner's answers of 2026-12-07.
      must have been created no later than 2 seconds after the instance file's start time, and must run `unilens` or
      the client's own executable; then `TerminateProcess` on it alone and a wait of up to 5 seconds. A daemon whose
      instance file says `stopping` is left alone. Ending an orphan whose socket file was deleted took 184 ms.
-     [22624 · .NET 11.0.0 · inside]
+     [22624 · .NET 11.0.0 · inside] After the review: the client first gives an orphan 7 seconds to notice that its
+     socket is gone and stop by itself, since it may still be writing for another session; the `stopping` mark
+     counts for 90 seconds, so a daemon that hangs while stopping is ended; a daemon that cannot write the mark
+     deletes its instance file.
 6. **Install from source: a fixed path, `%USERPROFILE%\.unilens\bin\unilens.exe`.** `scripts/install.ps1` runs
    `unilens stop --all`, then renames `bin` to `bin.old`; if the rename fails, it asks the user to close the sessions.
    No versioned folders: a proxy left in the old folder starts a daemon of its own version again, and new clients
@@ -484,7 +488,8 @@ The owner's answers of 2026-12-07.
      So `install.ps1` finds running sessions by the failed rename (5 tries), names the processes and exits with 1
      without changing anything. During those tries a connected proxy had already restarted a daemon from `bin` after
      `stop --all`, and both were named.
-7. **Releases.** 0.1.0 is released from `master` for macOS and Linux. Windows starts with 0.2.0.
+7. **Releases.** Revised by the owner after step 9: the branch is merged into `master` before the first release, and
+   0.1.0 is released for macOS, Linux and Windows together, once the owner has checked it on Windows.
 8. **No signing.** No paid certificate, no empty signing step in `release.yml`, no application to SignPath now. The
    README says that the Windows builds are not signed and do not run while Smart App Control is on. SignPath
    Foundation may be revisited after the first Windows release. Done: no signing step; the README, the plugin README,
@@ -833,18 +838,18 @@ Further:
    macOS check is open.
 9. `scripts/install.ps1` (decision 6). Done.
 
-The release is the owner's: Windows from 0.2.0 (decision 7). Run the acceptance items that need a published release
+The release is the owner's: 0.1.0 with Windows (decision 7). Run the acceptance items that need a published release
 after `master` names it.
 
 ## Open items
 
 - **PowerShell 7.** The scripts ran only in Windows PowerShell 5.1 here; CI runs `package.ps1`, `check-install.ps1`
   and the launcher scripts in `pwsh` 7, which will be their first run there.
-- **Arm64.** Nothing ran on Arm64. The `win-arm64` build was published on x64 and never started; the CI leg on
-  `windows-11-arm` is commented out, and the release jobs on that runner have not run.
-- **macOS and Linux.** `scripts/test-launcher.sh` with its new cases (no arguments, the hand-over) and `shellcheck` have
-  not run on macOS and Linux yet, nor `dotnet build Unilens.slnx` with the net48 launcher project there; the owner
-  checks his Mac.
+- **Arm64.** Nothing has run on an Arm64 machine by hand. The CI leg on `windows-11-arm` is the first run of the
+  `win-arm64` build; the release jobs on that runner run first in a dry run of `release.yml` before the tag.
+- **macOS and Linux.** On macOS, `scripts/test-launcher.sh` with its new cases (no arguments, the hand-over) passes
+  under `/bin/sh` and `/bin/dash`, and `dotnet build Unilens.slnx` builds the net48 launcher project, whose bytes match
+  the committed `unilens.exe`. Linux and `shellcheck` run first in CI.
 - **No release yet.** No dry run and no real GitHub release: the download over HTTPS from GitHub, `verify-windows`
   and `gh release verify-asset` of the zips are untried.
 - **Unity's save.** How Unity saves scripts, scenes and prefabs is not known. A save by `MoveFileEx` over a file that

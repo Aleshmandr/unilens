@@ -228,7 +228,9 @@ public static class TextFiles
     /// Writes <paramref name="text"/> with <paramref name="encoding"/>, creating the folder when needed. The bytes go to
     /// a temporary file next to the target that then replaces it, so a failure (a full disk) never leaves a truncated
     /// file. A file that may not be written (read-only, locked) fails as a direct write would, and a symbolic link keeps
-    /// pointing at its target, which is the file replaced.
+    /// pointing at its target, which is the file replaced. On Windows, where another process that has the file open
+    /// keeps it from being replaced, the replacement is tried again for a moment and then the file is written in place;
+    /// should that fail halfway, the temporary file is kept and the error names it.
     /// </summary>
     public static void Write(string path, string text, Encoding encoding)
     {
@@ -250,6 +252,7 @@ public static class TextFiles
 
         // A hidden name ending in '~': Unity and the workspace ignore it.
         string temporary = Path.Combine(directory, $".{Path.GetFileName(target)}.{Guid.NewGuid():N}.unilens~");
+        bool keepTemporary = false;
         try
         {
             using (FileStream stream = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -263,34 +266,81 @@ public static class TextFiles
                 File.SetUnixFileMode(temporary, File.GetUnixFileMode(target));
             }
 
-            try
-            {
-                File.Move(temporary, target, overwrite: exists);
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException && exists && OperatingSystem.IsWindows())
+            if (!TryReplace(temporary, target, exists))
             {
                 // Windows refuses to replace a file another process has open (access denied, or a sharing violation
-                // without delete sharing); write it in place as an editor would.
-                using FileStream stream = new(target, FileMode.Create, FileAccess.Write, FileShare.Read);
-                stream.Write(preamble);
-                stream.Write(body);
+                // without delete sharing), as a virus scanner or an editor may hold it; write it in place as an editor
+                // would. Opening it changes nothing yet, so a failure there leaves the file as it was.
+                using FileStream stream = new(target, FileMode.Open, FileAccess.Write, FileShare.Read);
+                try
+                {
+                    stream.Write(preamble);
+                    stream.Write(body);
+                    stream.SetLength(stream.Position);
+                    stream.Flush(flushToDisk: true);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    keepTemporary = true;
+                    throw new IOException($"{exception.Message} The file may be cut short; its new text is in {temporary}.", exception);
+                }
             }
         }
         finally
         {
-            TryDelete(temporary);
+            if (!keepTemporary)
+            {
+                TryDelete(temporary);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Moves <paramref name="temporary"/> over <paramref name="target"/>; <c>false</c> when Windows still refuses to
+    /// replace an existing file after a few short waits.
+    /// </summary>
+    private static bool TryReplace(string temporary, string target, bool exists)
+    {
+        ReadOnlySpan<int> delays = [10, 20, 30, 50, 90];
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                File.Move(temporary, target, overwrite: exists);
+                return true;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException && exists && OperatingSystem.IsWindows())
+            {
+                if (attempt == delays.Length)
+                {
+                    return false;
+                }
+
+                Thread.Sleep(delays[attempt]);
+            }
         }
     }
 
     private static void TryDelete(string path)
     {
-        try
+        for (int attempt = 0; ; attempt++)
         {
-            File.Delete(path);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            // A leftover temporary file is hidden from Unity and harmless.
+            try
+            {
+                File.Delete(path);
+                return;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // A virus scanner may hold the new file for a moment on Windows. A leftover temporary file is hidden
+                // from Unity and harmless.
+                if (attempt == 2 || !OperatingSystem.IsWindows())
+                {
+                    return;
+                }
+
+                Thread.Sleep(20);
+            }
         }
     }
 }

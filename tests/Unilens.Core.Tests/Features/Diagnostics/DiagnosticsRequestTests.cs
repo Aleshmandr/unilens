@@ -48,10 +48,45 @@ public sealed class DiagnosticsRequestTests
     [InlineData("A.cs", null, null, "fatal", "Unknown minSeverity")]
     public void ExplainsArgumentsThatDoNotFit(string? file, string? project, string? scope, string? minSeverity, string expected)
     {
-        DiagnosticsRequest? request = DiagnosticsRequest.Create(file, null, project, scope, minSeverity, null, false, null, null, 100, out string? error);
+        DiagnosticsRequest? request = DiagnosticsRequest.Create(file, null, project, scope, minSeverity, null, false, null, null, null, 100, out string? error);
 
         Assert.Null(request);
         Assert.Contains(expected, error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DefinesAddSymbolsAndLeaveOutThoseWithAnExclamationMark()
+    {
+        DiagnosticsRequest request = Create(file: "A.cs", defines: [" UNITY_IOS ", "! UNITY_EDITOR", "!UNITY_ANDROID;UNITY_IOS", "", "DEVELOPMENT_BUILD, !DEBUG"]);
+
+        Assert.Equal(["UNITY_IOS", "DEVELOPMENT_BUILD"], request.DefinedSymbols);
+        Assert.Equal(["UNITY_EDITOR", "UNITY_ANDROID", "DEBUG"], request.UndefinedSymbols);
+        Assert.True(request.ChangesSymbols);
+        Assert.False(Create(file: "A.cs", defines: []).ChangesSymbols);
+    }
+
+    [Theory]
+    [InlineData("UNITY IOS", "Unknown define 'UNITY IOS'")]
+    [InlineData("!", "Unknown define '!'")]
+    [InlineData("1ST", "Unknown define '1ST'")]
+    [InlineData("true", "Unknown define 'true'")]
+    [InlineData("@UNITY_IOS", "Unknown define '@UNITY_IOS'")]
+    public void RefusesADefineThatIsNoSymbol(string define, string expected)
+    {
+        DiagnosticsRequest? request = DiagnosticsRequest.Create("A.cs", null, null, null, null, null, false, null, null, [define], 100, out string? error);
+
+        Assert.Null(request);
+        Assert.StartsWith(expected, error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RefusesASymbolBothAddedAndLeftOut()
+    {
+        DiagnosticsRequest? request = DiagnosticsRequest.Create(
+            "A.cs", null, null, null, null, null, false, null, null, ["UNITY_IOS", "!UNITY_IOS"], 100, out string? error);
+
+        Assert.Null(request);
+        Assert.Equal("defines both adds and leaves out UNITY_IOS.", error);
     }
 
     [Fact]
@@ -84,9 +119,10 @@ public sealed class DiagnosticsRequestTests
         string? minSeverity = "warning",
         bool includeDependents = false,
         int? timeBudgetMs = null,
-        string[]? ids = null)
+        string[]? ids = null,
+        string[]? defines = null)
     {
-        DiagnosticsRequest? request = DiagnosticsRequest.Create(file, files, project, scope, minSeverity, null, includeDependents, timeBudgetMs, ids, 100, out string? error);
+        DiagnosticsRequest? request = DiagnosticsRequest.Create(file, files, project, scope, minSeverity, null, includeDependents, timeBudgetMs, ids, defines, 100, out string? error);
         Assert.Null(error);
         return Assert.IsType<DiagnosticsRequest>(request);
     }

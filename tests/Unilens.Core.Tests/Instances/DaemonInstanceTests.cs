@@ -48,10 +48,10 @@ public sealed class DaemonInstanceTests
     public void ResolvesSymbolicLinksBeforeHashing()
     {
         string folder = Directory.CreateTempSubdirectory("unilens-identity-").FullName;
+        string link = Path.Combine(folder, "Link");
         try
         {
             string project = Directory.CreateDirectory(Path.Combine(folder, "Project")).FullName;
-            string link = Path.Combine(folder, "Link");
             FileLinks.CreateDirectoryLink(link, project);
 
             DaemonIdentity physical = DaemonIdentity.Create(project);
@@ -62,6 +62,7 @@ public sealed class DaemonInstanceTests
         }
         finally
         {
+            DeleteLinkFirst(link);
             Directory.Delete(folder, recursive: true);
         }
     }
@@ -234,6 +235,7 @@ public sealed class DaemonInstanceTests
         }
         finally
         {
+            DeleteLinkFirst(Path.Combine(folder, "linked"));
             Directory.Delete(folder, recursive: true);
         }
     }
@@ -375,6 +377,16 @@ public sealed class DaemonInstanceTests
         finally
         {
             Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    // On Windows a recursive delete of a folder fails on a junction inside it (dotnet/runtime#86249): the link goes first,
+    // and only the link, not what it points to.
+    private static void DeleteLinkFirst(string link)
+    {
+        if (OperatingSystem.IsWindows() && Directory.Exists(link))
+        {
+            Directory.Delete(link);
         }
     }
 }

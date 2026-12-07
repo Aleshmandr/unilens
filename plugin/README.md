@@ -26,9 +26,8 @@ claude plugin install unilens@unilens --scope user
 Start a new session, or run `/reload-plugins` in an open one. Local sessions of the Claude desktop app read the same
 user settings, so the plugin is there too. The plugin needs no .NET: in its first session it downloads the Unilens
 build of its version for your platform ([What the plugin downloads and runs](#what-the-plugin-downloads-and-runs)).
-Release builds exist for macOS 15 or later (Apple silicon and Intel) and for Linux on x64 and Arm64 with glibc 2.27
-or later, and from version 0.2.0 for Windows 10 and 11 on x64 and Arm64; until then, build it on Windows with
-`scripts\install.ps1` ([Build from source](../README.md#windows)). The Windows builds are not signed, so Windows does
+Release builds exist for macOS 15 or later (Apple silicon and Intel), for Linux on x64 and Arm64 with glibc 2.27
+or later, and for Windows 10 and 11 on x64 and Arm64. The Windows builds are not signed, so Windows does
 not run them while Smart App Control is on.
 
 The plugin needs Claude Code 2.1.139 or later, which runs a hook in exec form. On Windows it needs 2.1.301 or later,
@@ -86,7 +85,8 @@ a project's `.mcp.json` or `.claude/settings*.json`.
 - **Network.** Unilens itself opens no network connection: the server, the hook and `unilens call` talk to the daemon
   through a Unix domain socket, on Windows too. Only the launcher's download uses the network.
 - **Opting out.** A build of your own takes precedence, and while one is found nothing is downloaded: `UNILENS_BIN`,
-  `~/.unilens/bin` from `scripts/install.sh`, or `unilens` on `PATH`. `UNILENS_DOWNLOAD=0` turns downloads off.
+  `~/.unilens/bin` from `scripts/install.sh` (`%USERPROFILE%\.unilens\bin` from `scripts\install.ps1`), or `unilens`
+  on `PATH`. `UNILENS_DOWNLOAD=0` turns downloads off.
   `UNILENS_RELEASE_URL` replaces `https://github.com/Aleshmandr/unilens/releases/download` with a mirror (`https://`)
   or a folder (`file://`) with the same `v<version>/` layout. Set them in the environment of Claude Code, for example
   in the `env` object of `~/.claude/settings.json`.
@@ -188,7 +188,7 @@ example `sh ~/.claude/plugins/cache/unilens/unilens/<version>/bin/unilens launch
 
 | Variable | Effect |
 |---|---|
-| `UNILENS_BIN` | The executable to run; nothing else is tried. |
+| `UNILENS_BIN` | The executable to run (on Windows an `.exe`, such as `unilens.exe`); nothing else is tried. |
 | `UNILENS_USE_RELEASE=1` | Skips `~/.unilens/bin` and `PATH`. |
 | `UNILENS_DOWNLOAD=0` | Never download. An installed release build, or a previous one, still runs. |
 | `UNILENS_RELEASE_URL` | Replaces `<repository>/releases/download`: `https://…`, `file://…` (a folder with `v<version>/` in it), or `http://` to `127.0.0.1`, `localhost` or `[::1]`. Redirects may lead only to `https://`. Messages show it without a user name, password, query or fragment. |

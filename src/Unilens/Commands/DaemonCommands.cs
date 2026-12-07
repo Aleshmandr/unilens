@@ -75,7 +75,7 @@ internal static class StatusCommand
             JsonElement? reply = await client.SendControlAsync(ControlProtocol.Ping, TimeSpan.FromSeconds(3), cancellationToken).ConfigureAwait(false);
             string state = reply is { } value && value.TryGetProperty("state", out JsonElement stateElement)
                 ? $"running ({stateElement.GetString()})"
-                : !client.IsDaemonRunning() ? "stale" : instance.Stopping ? "stopping" : "not answering";
+                : !client.IsDaemonRunning() ? "stale" : instance.IsStopping ? "stopping" : "not answering";
             TimeSpan uptime = DateTimeOffset.UtcNow - instance.StartTime;
             Console.WriteLine($"{client.Identity.Id}  pid {instance.ProcessId}  v{instance.Version}  {state}  up {FormatDuration(uptime)}  {instance.ProjectRoot}");
         }
