@@ -59,7 +59,7 @@ internal sealed class AssetContentScanner
     {
         try
         {
-            using SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using SafeFileHandle handle = SharedFiles.OpenHandle(path);
             return Scan(handle, kind, cancellationToken);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

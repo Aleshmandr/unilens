@@ -17,6 +17,13 @@
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.0" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="11.0.0" />
     <PackageVersion Include="System.CommandLine" Version="3.0.0" />
+    <!--
+      The Windows launcher (net48): reference assemblies, so it builds without a .NET Framework targeting pack, and its
+      own compiler, so that every SDK builds the same bytes as the committed plugin/bin/unilens.exe. A new version of
+      either changes those bytes: run scripts/check-launcher-exe.ps1 -Update and commit the file with it.
+    -->
+    <PackageVersion Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" />
+    <PackageVersion Include="Microsoft.Net.Compilers.Toolset" Version="5.12.0" />
     <!-- Tests -->
     <PackageVersion Include="xunit.v3" Version="4.0.4" />
     <PackageVersion Include="Basic.Reference.Assemblies.NetStandard21" Version="1.8.15" />

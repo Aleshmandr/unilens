@@ -183,9 +183,10 @@ public sealed class ProjectSessionTests : IDisposable
         Assert.Same(before, after);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.Watcher)]
     public async Task WatcherMarksChangedFilesForTheNextSync()
     {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         ProjectSession session = await _fixture.LoadAsync(watchFiles: true);
         _fixture.WriteText("Assets/Scripts/Watched.cs", "namespace Game { public class Watched { } }");
 
@@ -193,8 +194,8 @@ public sealed class ProjectSessionTests : IDisposable
         Solution solution = session.CurrentSolution;
         while (session.FindDocuments(solution, "Assets/Scripts/Watched.cs").IsEmpty && DateTime.UtcNow < deadline)
         {
-            await Task.Delay(100, Token);
-            solution = await session.GetSynchronizedSolutionAsync(null, Token);
+            await Task.Delay(100, cancellationToken);
+            solution = await session.GetSynchronizedSolutionAsync(null, cancellationToken);
         }
 
         Assert.Single(session.FindDocuments(solution, "Assets/Scripts/Watched.cs"));

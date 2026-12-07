@@ -610,7 +610,7 @@ public sealed class AssetReferenceService
         try
         {
             int number = 0;
-            foreach (string line in File.ReadLines(_session.ToAbsolutePath(file)))
+            foreach (string line in SharedFiles.ReadLines(_session.ToAbsolutePath(file)))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 number++;

@@ -77,7 +77,7 @@ public sealed record WorktreeProjectFiles(string UnityRoot, string WorktreeTop, 
                 return null;
             }
 
-            foreach (string line in File.ReadLines(path))
+            foreach (string line in SharedFiles.ReadLines(path))
             {
                 if (line.StartsWith("m_EditorVersion:", StringComparison.Ordinal))
                 {
@@ -290,7 +290,7 @@ internal sealed class BorrowedFileMapping
                 return null;
             }
 
-            using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using FileStream stream = SharedFiles.OpenRead(path);
             using JsonDocument document = JsonDocument.Parse(stream);
             if (!document.RootElement.TryGetProperty("dependencies", out JsonElement dependencies) || dependencies.ValueKind != JsonValueKind.Object)
             {

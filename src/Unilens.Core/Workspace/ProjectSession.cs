@@ -531,20 +531,27 @@ public sealed partial class ProjectSession : IDisposable
         await LoadAsync(reload: true, _lifetime).ConfigureAwait(false);
     }
 
-    /// <summary>A path relative to the project root with forward slashes, or the absolute path (forward slashes) outside it.</summary>
+    /// <summary>
+    /// A path relative to the project root with forward slashes, or the absolute path (forward slashes) outside it, on
+    /// every platform. A relative <paramref name="path"/> is taken from the root (see <see cref="PathUtilities.ToFullPath"/>).
+    /// </summary>
     public string ToRelativePath(string path)
     {
-        string full = PathUtilities.Normalize(Path.IsPathRooted(path) ? path : Path.Combine(RootPath, path));
+        string full = PathUtilities.ToFullPath(path, RootPath);
         return PathUtilities.IsUnder(full, RootPath) && full.Length > RootPath.Length
             ? PathUtilities.ToForwardSlashes(Path.GetRelativePath(RootPath, full))
             : PathUtilities.ToForwardSlashes(full);
     }
 
-    /// <summary>An absolute path for a path relative to the project root (either separator) or an absolute one.</summary>
+    /// <summary>
+    /// An absolute path for a path relative to the project root (either separator) or an absolute one, which on Windows
+    /// may also be spelled as Git Bash or WSL do (<c>/c/Users/…</c>; see <see cref="PathUtilities.ToFullPath"/>).
+    /// </summary>
     public string ToAbsolutePath(string path)
     {
-        string trimmed = path.Trim().Replace('\\', '/');
-        return PathUtilities.Normalize(Path.IsPathRooted(trimmed) ? trimmed : Path.Combine(RootPath, trimmed));
+        // Windows reads both separators, and a backslash there must not turn \c\x into Git Bash's /c/x.
+        string trimmed = path.Trim();
+        return PathUtilities.ToFullPath(OperatingSystem.IsWindows() ? trimmed : trimmed.Replace('\\', '/'), RootPath);
     }
 
     /// <summary>

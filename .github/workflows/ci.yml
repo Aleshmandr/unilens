@@ -53,6 +53,47 @@ jobs:
       - name: Package and install through the launcher
         run: scripts/package.sh
 
+  # Windows has its own scripts: PowerShell instead of sh, and the launcher plugin/bin/unilens.exe instead of the sh
+  # launcher. They run in PowerShell 7 here; users run scripts/install.ps1 in Windows PowerShell 5.1 as well.
+  test-windows:
+    name: Test, package and install (${{ matrix.rid }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: win-x64, os: windows-2025 }
+          # Arm64 joins once win-x64 is green (docs/windows.md, step 3 of the order of work).
+          # - { rid: win-arm64, os: windows-11-arm }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      RID: ${{ matrix.rid }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The major version of global.json. setup-dotnet reads global.json's rollForward: latestMajor as "any SDK" and
+      # then installs only the LTS one, so the SDK is named here.
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '11.0.x'
+      - name: Build
+        run: dotnet build Unilens.slnx
+      # A test that hangs ends the run after 20 minutes instead of at the job's limit, and the report names it.
+      - name: Test
+        run: dotnet test Unilens.slnx --timeout 20m
+      - name: Launcher scenarios
+        run: scripts/test-launcher.ps1
+      - name: The committed launcher is the one its source builds
+        run: scripts/check-launcher-exe.ps1
+      - name: Package and install through the launcher
+        run: scripts/package.ps1 -Rid $env:RID
+
   lint:
     name: Shell scripts
     runs-on: ubuntu-24.04
@@ -65,3 +106,25 @@ jobs:
           persist-credentials: false
       - name: shellcheck
         run: shellcheck plugin/bin/unilens scripts/*.sh
+      # Claude Code runs the launcher directly on macOS and Linux (the extensionless command of .mcp.json): without the
+      # executable bit or with another first line its server never starts.
+      - name: 'The sh launcher is executable and starts with #!/bin/sh'
+        run: |
+          set -eu
+          mode=$(git ls-files --stage -- plugin/bin/unilens | cut -d ' ' -f 1)
+          if [ "$mode" != 100755 ]; then
+            echo "::error file=plugin/bin/unilens::plugin/bin/unilens has mode ${mode:-none} in git, not 100755; git update-index --chmod=+x plugin/bin/unilens sets it"
+            exit 1
+          fi
+          if [ "$(head -n 1 plugin/bin/unilens)" != '#!/bin/sh' ]; then
+            echo "::error file=plugin/bin/unilens,line=1::the first line of plugin/bin/unilens is not #!/bin/sh"
+            exit 1
+          fi
+      # Windows PowerShell 5.1 reads a script without a byte order mark in the ANSI code page of the computer.
+      - name: The PowerShell scripts are ASCII
+        run: |
+          set -eu
+          if LC_ALL=C grep -n '[^[:print:][:space:]]' scripts/*.ps1; then
+            echo "::error::scripts/*.ps1 must be ASCII: Windows PowerShell 5.1 reads them in the ANSI code page"
+            exit 1
+          fi

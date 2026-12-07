@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Unilens.Instances;
+using Unilens.Tests.Infrastructure;
 
 namespace Unilens.Tests.Instances;
 
@@ -50,7 +52,7 @@ public sealed class DaemonInstanceTests
         {
             string project = Directory.CreateDirectory(Path.Combine(folder, "Project")).FullName;
             string link = Path.Combine(folder, "Link");
-            Directory.CreateSymbolicLink(link, project);
+            FileLinks.CreateDirectoryLink(link, project);
 
             DaemonIdentity physical = DaemonIdentity.Create(project);
 
@@ -87,6 +89,31 @@ public sealed class DaemonInstanceTests
     }
 
     [Fact]
+    public void GivesEverySpellingOfAStateRootOneSocketOnWindows()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        string folder = Directory.CreateTempSubdirectory("unilens-Home-").FullName;
+        try
+        {
+            string other = char.ToLowerInvariant(folder[0]) + folder[1..].ToUpperInvariant() + Path.DirectorySeparatorChar;
+
+            // TMP may itself be an 8.3 spelling; the state root is always the long one in the case on disk.
+            Assert.Equal(PathUtilities.GetRealCase(folder), InstancePaths.ResolveStateRoot(other, "unused"));
+            Assert.Equal(
+                new InstancePaths(InstancePaths.ResolveStateRoot(folder, "unused"), "sockets").HomeKey,
+                new InstancePaths(InstancePaths.ResolveStateRoot(other, "unused"), "sockets").HomeKey);
+        }
+        finally
+        {
+            Directory.Delete(folder);
+        }
+    }
+
+    [Fact]
     public void KeepsSocketPathsShortAndPrivate()
     {
         InstancePaths paths = InstancePaths.Default;
@@ -94,8 +121,121 @@ public sealed class DaemonInstanceTests
 
         // macOS limits Unix socket paths to 104 bytes.
         Assert.True(socket.Length < 104, socket);
+        Assert.True(paths.CheckSocketPathLength(out string? problem), problem);
         // Not a folder every user of the machine shares.
         Assert.NotEqual(Path.Combine(Path.GetTempPath(), "unilens"), paths.SocketDirectory);
+        if (OperatingSystem.IsWindows())
+        {
+            // Not under AppData, where the temporary folder is: sockets there fail inside the Claude desktop app.
+            Assert.Equal(Path.Combine(paths.StateRoot, "sockets"), paths.SocketDirectory);
+        }
+    }
+
+    [Fact]
+    public void PutsTheSocketsOfAStateRootInItsOwnFolderOnWindows()
+    {
+        string stateRoot = Path.Combine(Path.GetTempPath(), "unilens-state");
+
+        string sockets = InstancePaths.DefaultSocketDirectory(stateRoot);
+
+        if (OperatingSystem.IsWindows())
+        {
+            // Whatever TMP and TEMP say.
+            Assert.Equal(Path.Combine(stateRoot, "sockets"), sockets);
+        }
+        else
+        {
+            // macOS limits socket paths to 104 bytes, so they stay in a short folder of their own.
+            Assert.False(PathUtilities.IsUnder(sockets, stateRoot), sockets);
+        }
+    }
+
+    [Fact]
+    public void TellsWhenSocketPathsWouldBeLongerThanTheSystemAllows()
+    {
+        string root = OperatingSystem.IsWindows() ? @"C:\" : "/";
+        InstancePaths fits = new(Path.Combine(root, "state"), Path.Combine(root, "s"));
+        // 60 characters, 120 bytes of UTF-8: the limit counts bytes.
+        InstancePaths cyrillic = new(Path.Combine(root, "state"), Path.Combine(root, new string('ж', 60)));
+        InstancePaths ascii = new(Path.Combine(root, "state"), Path.Combine(root, new string('s', 120)));
+
+        Assert.True(fits.CheckSocketPathLength(out string? problem), problem);
+        Assert.False(cyrillic.CheckSocketPathLength(out problem));
+        Assert.Contains("bytes of UTF-8", problem, StringComparison.Ordinal);
+        Assert.False(ascii.CheckSocketPathLength(out problem));
+        Assert.Contains(OperatingSystem.IsWindows() ? InstancePaths.HomeVariable : "TMPDIR", problem, StringComparison.Ordinal);
+        Assert.Equal(problem, ascii.FindProblem());
+    }
+
+    [Fact]
+    public void WarnsAboutAStateRootUnderAppDataOnWindows()
+    {
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Null(InstancePaths.DescribeAppDataStateRoot(Path.Combine(profile, "AppData", "Local", "unilens")));
+            return;
+        }
+
+        string? warning = InstancePaths.DescribeAppDataStateRoot(Path.Combine(localAppData, "unilens"));
+
+        Assert.NotNull(warning);
+        Assert.Contains(InstancePaths.HomeVariable, warning, StringComparison.Ordinal);
+        Assert.NotNull(InstancePaths.DescribeAppDataStateRoot(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "unilens")));
+        // The desktop app's TEMP spells the profile folder in the 8.3 form.
+        Assert.NotNull(InstancePaths.DescribeAppDataStateRoot(@"C:\Users\ALEXAN~1\AppData\Local\Temp\unilens"));
+        Assert.Null(InstancePaths.DescribeAppDataStateRoot(Path.Combine(profile, ".unilens")));
+        Assert.Null(InstancePaths.DescribeAppDataStateRoot(Path.Combine(profile, "AppDataLocal")));
+        Assert.Null(new InstancePaths(Path.Combine(profile, ".unilens"), Path.Combine(profile, ".unilens", "sockets")).StateRootWarning);
+    }
+
+    [Fact]
+    public void ChecksTheOwnerOfTheSocketFolderAndRefusesAJunctionOnWindows()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        string folder = Directory.CreateTempSubdirectory("unilens-sockets-").FullName;
+        try
+        {
+            InstancePaths paths = new(Path.Combine(folder, "state"), Path.Combine(folder, "sockets"));
+            Assert.False(paths.CheckSocketDirectory(out string? problem));
+            Assert.Contains("does not exist", problem, StringComparison.Ordinal);
+            // FindProblem is not asked here: its answer depends on where TMP is (the length of the socket paths, AppData).
+            Assert.True(paths.TryCreateSocketDirectory(out problem), problem);
+            Assert.True(paths.CheckSocketDirectory(out problem), problem);
+
+            // A junction needs no privilege, and may point to a folder that another user controls.
+            string elsewhere = Directory.CreateDirectory(Path.Combine(folder, "elsewhere")).FullName;
+            InstancePaths linked = new(paths.StateRoot, Path.Combine(folder, "linked"));
+            using (Process mklink = Process.Start(new ProcessStartInfo("cmd.exe", ["/d", "/c", "mklink", "/J", linked.SocketDirectory, elsewhere])
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+            })!)
+            {
+                mklink.StandardOutput.ReadToEnd();
+                mklink.WaitForExit();
+                Assert.Equal(0, mklink.ExitCode);
+            }
+
+            Assert.False(linked.TryCreateSocketDirectory(out problem));
+            Assert.Contains("junction", problem, StringComparison.Ordinal);
+
+            // A folder of another account: the system's own.
+            InstancePaths system = new(paths.StateRoot, Environment.GetFolderPath(Environment.SpecialFolder.Windows));
+            Assert.False(system.CheckSocketDirectory(out problem));
+            Assert.Contains("belongs to", problem, StringComparison.Ordinal);
+            Assert.Equal(problem, system.FindProblem());
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
     }
 
     [Fact]
@@ -173,6 +313,64 @@ public sealed class DaemonInstanceTests
             Assert.Null(InstanceInfo.Read(Path.Combine(folder, "missing.json")));
             File.WriteAllText(path, "{ broken");
             Assert.Null(InstanceInfo.Read(path));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void MarksAStoppingDaemonInItsInstanceFileOnly()
+    {
+        string folder = Directory.CreateTempSubdirectory("unilens-instance-").FullName;
+        try
+        {
+            string path = Path.Combine(folder, "id.json");
+            InstanceInfo running = new(1234, "/projects/Game", "0.1.0", "/tmp/unilens/id.sock", new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
+
+            // A running daemon's file is as before, so clients of earlier versions read it as they did.
+            running.Write(path);
+            Assert.False(InstanceInfo.Read(path)!.Stopping);
+            Assert.DoesNotContain("stopping", File.ReadAllText(path), StringComparison.Ordinal);
+
+            (running with { Stopping = true }).Write(path);
+            Assert.Equal(running with { Stopping = true }, InstanceInfo.Read(path));
+            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
+            Assert.True(document.RootElement.GetProperty("stopping").GetBoolean());
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ReadsAnInstanceFileThatAnotherProgramHoldsAndReplacesItOnceThatProgramLetsGo()
+    {
+        string folder = Directory.CreateTempSubdirectory("unilens-instance-").FullName;
+        try
+        {
+            string path = Path.Combine(folder, "id.json");
+            InstanceInfo first = new(1, "/projects/Game", "0.1.0", "/sockets/id.sock", new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
+            InstanceInfo second = first with { ProcessId = 2 };
+            first.Write(path);
+
+            // Open for writing elsewhere, as a virus scanner may hold it: Windows refuses a reader that does not share that.
+            FileStream holder = new(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+            Assert.Equal(first, InstanceInfo.Read(path));
+
+            // Windows refuses to rename over a file that is open, so the daemon tries again until the holder lets go.
+            Task release = Task.Run(async () =>
+            {
+                await Task.Delay(200, TestContext.Current.CancellationToken);
+                await holder.DisposeAsync();
+            }, TestContext.Current.CancellationToken);
+            second.Write(path);
+            await release;
+
+            Assert.Equal(second, InstanceInfo.Read(path));
+            Assert.False(File.Exists(path + ".tmp"));
         }
         finally
         {

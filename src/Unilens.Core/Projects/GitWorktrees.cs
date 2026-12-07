@@ -149,7 +149,7 @@ public static class GitWorktrees
             }
 
             bool inCore = false;
-            foreach (string line in File.ReadLines(config))
+            foreach (string line in SharedFiles.ReadLines(config))
             {
                 string trimmed = line.Trim();
                 if (trimmed.StartsWith('['))
@@ -178,19 +178,20 @@ public static class GitWorktrees
     /// <summary>
     /// Reads a <c>.git</c> file (<c>gitdir: &lt;path&gt;</c>, absolute or relative to its folder). With a <c>commondir</c>
     /// file in the folder it names, the checkout is a linked worktree of that common directory; otherwise (a submodule,
-    /// <c>--separate-git-dir</c>) the named folder is the repository itself.
+    /// <c>--separate-git-dir</c>) the named folder is the repository itself. On Windows, a path that git in WSL or MSYS
+    /// wrote (<c>/mnt/c/…</c>, <c>/c/…</c>) names the drive's folder.
     /// </summary>
     private static GitCheckout? ReadGitFile(string top, string gitFile)
     {
         string? admin = null;
         try
         {
-            foreach (string line in File.ReadLines(gitFile))
+            foreach (string line in SharedFiles.ReadLines(gitFile))
             {
                 if (line.StartsWith("gitdir:", StringComparison.Ordinal))
                 {
                     string value = line["gitdir:".Length..].Trim();
-                    admin = value.Length == 0 ? null : PathUtilities.Normalize(Path.IsPathRooted(value) ? value : Path.Combine(top, value));
+                    admin = value.Length == 0 ? null : PathUtilities.ToFullPath(value, top);
                     break;
                 }
             }
@@ -223,8 +224,8 @@ public static class GitWorktrees
                 return null;
             }
 
-            string value = File.ReadAllText(file).Trim();
-            return value.Length == 0 ? null : PathUtilities.Normalize(Path.IsPathRooted(value) ? value : Path.Combine(baseFolder, value));
+            string value = SharedFiles.ReadAllText(file).Trim();
+            return value.Length == 0 ? null : PathUtilities.ToFullPath(value, baseFolder);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

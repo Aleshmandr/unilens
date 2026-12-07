@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Reflection;
 using System.Runtime.Loader;
+using System.Runtime.Versioning;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.Extensions.Logging;
@@ -138,25 +139,50 @@ public sealed class AnalyzerCatalog
         {
             string folder = Path.GetDirectoryName(fullPath) ?? string.Empty;
             AnalyzerLoadContext context = _contexts.GetOrAdd(folder, key => new AnalyzerLoadContext(key, _pathsBySimpleName));
-            string simpleName = Path.GetFileNameWithoutExtension(fullPath);
-            lock (context)
-            {
-                return context.FindLoaded(simpleName) ?? context.LoadFromAssemblyPath(fullPath);
-            }
+            return context.LoadFile(fullPath, Path.GetFileNameWithoutExtension(fullPath));
         }
     }
 
+    /// <summary>
+    /// The analyzer assemblies of one folder. On Windows each is loaded from a copy of its bytes, not from its path: a
+    /// load context that is not collectible keeps a file it loaded by path mapped until the process ends, and Windows
+    /// refuses to replace or delete a mapped file. Unity could then not update or remove a package that ships an
+    /// analyzer or a source generator, and Unilens could not be reinstalled while a daemon runs. On macOS and Linux a
+    /// mapped file can be replaced and deleted, so assemblies load by path there, which keeps
+    /// <see cref="Assembly.Location"/> for analyzers that read it.
+    /// </summary>
     private sealed class AnalyzerLoadContext : AssemblyLoadContext
     {
         private static readonly HashSet<string> HostAssemblies = ReadHostAssemblies();
         private readonly string _folder;
         private readonly ConcurrentDictionary<string, string> _pathsBySimpleName;
+        private readonly Lock _loadLock = new();
 
         public AnalyzerLoadContext(string folder, ConcurrentDictionary<string, string> pathsBySimpleName)
             : base($"Unilens analyzers {folder}", isCollectible: false)
         {
             _folder = folder;
             _pathsBySimpleName = pathsBySimpleName;
+        }
+
+        /// <summary>
+        /// Loads the assembly at <paramref name="path"/>, or returns the one named <paramref name="simpleName"/> that
+        /// this context already has. One load at a time: a second load of a name from bytes fails, where one by path
+        /// returned the assembly already loaded.
+        /// </summary>
+        public Assembly LoadFile(string path, string simpleName)
+        {
+            lock (_loadLock)
+            {
+                if (FindLoaded(simpleName) is { } loaded)
+                {
+                    return loaded;
+                }
+
+                return OperatingSystem.IsWindows()
+                    ? LoadFromStream(new MemoryStream(ReadImage(path), writable: false))
+                    : LoadFromAssemblyPath(path);
+            }
         }
 
         public Assembly? FindLoaded(string simpleName) =>
@@ -178,10 +204,20 @@ public sealed class AnalyzerCatalog
             string local = Path.Combine(_folder, name + ".dll");
             if (File.Exists(local))
             {
-                return LoadFromAssemblyPath(local);
+                return LoadFile(local, name);
             }
 
-            return _pathsBySimpleName.TryGetValue(name, out string? path) && File.Exists(path) ? LoadFromAssemblyPath(path) : null;
+            return _pathsBySimpleName.TryGetValue(name, out string? path) && File.Exists(path) ? LoadFile(path, name) : null;
+        }
+
+        /// <summary>Reads a whole assembly file through <see cref="SharedFiles.OpenRead"/>; the file is closed when this returns.</summary>
+        [SupportedOSPlatform("windows")]
+        private static byte[] ReadImage(string path)
+        {
+            using FileStream stream = SharedFiles.OpenRead(path);
+            byte[] image = new byte[stream.Length];
+            stream.ReadExactly(image);
+            return image;
         }
 
         private static HashSet<string> ReadHostAssemblies()

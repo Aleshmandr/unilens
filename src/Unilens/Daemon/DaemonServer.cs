@@ -49,10 +49,18 @@ internal sealed class DaemonServer
         Console.SetError(TextWriter.Null);
         DetachFromTerminal();
 
-        FileStream? lockFile = TryAcquireLock();
+        FileStream? lockFile = TryAcquireLock(_paths.LockFile(_identity.Id), out string? lockProblem);
         if (lockFile is null)
         {
-            return 0;
+            if (lockProblem is null)
+            {
+                return 0;
+            }
+
+            // Not another daemon: something keeps this one from the lock file, and only the log can say what.
+            using FileLoggerProvider failureLog = new(_paths.LogFile(_identity.Id));
+            failureLog.CreateLogger(typeof(DaemonServer).FullName!).LogError("{Problem}", lockProblem);
+            return 1;
         }
 
         using FileLoggerProvider logProvider = new(_paths.LogFile(_identity.Id));
@@ -81,6 +89,17 @@ internal sealed class DaemonServer
     private async Task<int> RunLockedAsync(ILoggerFactory loggerFactory, ILogger logger, CancellationToken cancellationToken)
     {
         logger.LogInformation("Unilens {Version} daemon starting for {Root} (pid {Pid})", BuildInfo.Version, _identity.ProjectRoot, Environment.ProcessId);
+        if (_paths.StateRootWarning is { } stateRootWarning)
+        {
+            logger.LogWarning("{Warning}", stateRootWarning);
+        }
+
+        if (!_paths.CheckSocketPathLength(out string? socketPathProblem))
+        {
+            logger.LogError("{Problem}", socketPathProblem);
+            return 1;
+        }
+
         if (!_paths.TryCreateSocketDirectory(out string? socketDirectoryProblem))
         {
             logger.LogError("{Problem}", socketDirectoryProblem);
@@ -124,7 +143,8 @@ internal sealed class DaemonServer
         }
 
         string instanceFile = _paths.InstanceFile(_identity.Id);
-        new InstanceInfo(Environment.ProcessId, _identity.ProjectRoot, BuildInfo.Version, socketPath, DateTimeOffset.UtcNow).Write(instanceFile);
+        InstanceInfo instance = new(Environment.ProcessId, _identity.ProjectRoot, BuildInfo.Version, socketPath, DateTimeOffset.UtcNow);
+        instance.Write(instanceFile);
 
         // Accepting stops first; connections are closed only after the requests in flight are answered.
         using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
@@ -153,7 +173,7 @@ internal sealed class DaemonServer
 
         logger.LogInformation("Daemon stopping");
         _stopping.Cancel();
-        listener.Close();
+        StopListening(listener, instance, instanceFile, logger);
         if (!await requests.DrainAsync(DrainTimeout).ConfigureAwait(false))
         {
             logger.LogWarning("Requests still running after {Seconds} s; closing their connections", DrainTimeout.TotalSeconds);
@@ -176,11 +196,40 @@ internal sealed class DaemonServer
         return 0;
     }
 
-    private FileStream? TryAcquireLock()
+    /// <summary>
+    /// Stops accepting connections. Closing the listener removes the socket file at once, while the daemon still holds the
+    /// lock for up to a minute to finish its requests and writes; a client that then finds no socket file would take the
+    /// daemon for one that lost its socket and end it. So the instance file says <c>stopping</c> first.
+    /// </summary>
+    internal static void StopListening(Socket listener, InstanceInfo instance, string instanceFile, ILogger logger)
     {
         try
         {
-            return new FileStream(_paths.LockFile(_identity.Id), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            (instance with { Stopping = true }).Write(instanceFile);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning("Cannot mark the instance file {File} as stopping: {Message}", instanceFile, exception.Message);
+        }
+
+        listener.Close();
+    }
+
+    /// <summary>
+    /// Takes the project's lock. <c>null</c> without a problem when another daemon holds it; <c>null</c> with a problem when
+    /// the lock file cannot be opened for another reason (on Windows, a file that is being deleted or is read-only).
+    /// </summary>
+    internal static FileStream? TryAcquireLock(string lockFile, out string? problem)
+    {
+        problem = null;
+        try
+        {
+            return new FileStream(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            problem = $"Cannot open the lock file {lockFile}: {exception.Message}";
+            return null;
         }
         catch (IOException)
         {
@@ -407,7 +456,12 @@ internal sealed class DaemonServer
     private static LogLevel ReadLogLevel() =>
         Enum.TryParse(Environment.GetEnvironmentVariable("UNILENS_LOG_LEVEL"), ignoreCase: true, out LogLevel level) ? level : LogLevel.Information;
 
-    /// <summary>Starts a new session so that signals to the starting terminal or process group do not reach the daemon.</summary>
+    /// <summary>
+    /// Starts a new session so that signals to the starting terminal or process group do not reach the daemon. On Windows
+    /// there is nothing to do: the starter creates the daemon without a console and in a process group of its own
+    /// (<see cref="DaemonStarter"/>), so no console control event reaches it, and a daemon run by hand in a terminal stays
+    /// attached to it, as one does on macOS and Linux when it leads its process group.
+    /// </summary>
     private static void DetachFromTerminal()
     {
         if (!OperatingSystem.IsWindows())

@@ -15,6 +15,25 @@ All notable changes to this project are documented here. The format follows
 - A daemon stops in a fraction of a second again while Claude Code sessions are connected. Claude Code from 2.1.292
   holds an MCP `subscriptions/listen` request open for the whole session, and the daemon waited for it as for a tool
   call still running, so every `unilens stop`, upgrade and install took 10 seconds more for each daemon in use.
+- A client that arrives while a daemon stops (a reconnecting proxy, the hook, `unilens call`, a second `unilens stop`)
+  no longer takes it for an orphan and signals it: closing its socket removed the socket file while the daemon still
+  finished its requests. The daemon now marks its instance file as stopping first, and `unilens status` shows
+  `stopping`.
+- A daemon log that another program holds open no longer keeps the daemon from starting: the log grows on, with a
+  warning. A lock file that cannot be opened, a socket path too long for the system and an unsafe socket folder are
+  logged, and `unilens call`, `unilens status` and the server's fallback `workspace_status` name the problem.
+- An empty `--project` (an unset variable in a script) is refused with a message and exit code 2 instead of failing
+  with an exception.
+- `Library/ScriptAssemblies/` is watched again after Unity deletes and creates it, and a folder's own change event no
+  longer makes the folder be compared again.
+- Assemblies and their XML documentation are read whole without blocking a writer, and an assembly read while Unity
+  writes it no longer replaces the previous one.
+- Previews of `format_document` and `organize_usings` on a file whose line endings are not the platform's, with no
+  `end_of_line` in `.editorconfig`, no longer show the line before each re-indented line as changed.
+- A `unilens.json` that cannot be read for lack of access rights gives a warning instead of stopping the daemon, and
+  `go_to_definition` and `symbol_info` skip a package source file they cannot read (a package being updated) instead
+  of failing.
+- The hook reads its input as UTF-8 whatever the console's code page, so a path with non-ASCII letters arrives intact.
 - `find_references` no longer depends on the daemon for uses through a framework member: Unity compiles runtime and
   editor assemblies against different framework assemblies (`netstandard.dll`, `mscorlib.dll` with a facade), and
   the uses in a project that does not depend on the symbol's own project were found only when Roslyn happened to walk
@@ -166,6 +185,11 @@ All notable changes to this project are documented here. The format follows
   saying that Unilens is not installed. Its line on standard error no longer tells every user to run
   `scripts/install.sh`.
 - Published builds keep English resources only and no XML documentation files.
+- The plugin starts its launcher directly (`${CLAUDE_PLUGIN_ROOT}/bin/unilens`, no longer through `/bin/sh`), and its
+  hook uses the exec form, which needs Claude Code 2.1.139 or later. `plugin/bin/unilens` must keep its executable
+  bit, and on a home folder mounted `noexec` the server no longer starts.
+- The launcher started without arguments prints one usage line and exits 0, without a lookup, a wait or a download,
+  which is how an older Claude Code runs the exec-form hook.
 
 ### Added
 
@@ -247,3 +271,28 @@ All notable changes to this project are documented here. The format follows
   `scripts/test-launcher.sh` tests the launcher against fake releases. The GitHub workflows `ci.yml` and
   `release.yml` run them; a `vX.Y.Z` tag builds, publishes and verifies a release.
 - `THIRD-PARTY-NOTICES.md`, in every release archive, with the licenses of the bundled components.
+- Windows 10 and 11, on x64 and Arm64. Releases hold `unilens-<version>-win-x64.zip` and `-win-arm64.zip` from 0.2.0;
+  until then `scripts\install.ps1` builds Unilens into `%USERPROFILE%\.unilens\bin`. The Windows builds are not
+  signed and do not run while Smart App Control is on.
+- Windows: the plugin runs through `plugin/bin/unilens.exe`, a launcher on .NET Framework 4.8 with the lookup,
+  downloads, stand-in and `unilens launcher` of the `sh` launcher, started by Claude Code 2.1.301 or later from the
+  same extensionless command. In Git Bash, MSYS2 and Cygwin, such as Claude's Bash tool, the `sh` launcher hands over
+  to it.
+- Windows: the daemon starts through a short-lived starter, without its client's handles and out of its job, so a
+  captured `unilens call` returns at once and the daemon outlives the session that started it. A daemon that cannot
+  be reached is ended as on macOS and Linux, after a check of its start time and executable.
+- Windows: sockets live in `<state folder>\sockets`, so `UNILENS_HOME` places them, and are refused when their folder
+  is a link or has another owner. A socket path that is too long and a state folder under `AppData`, where sockets
+  fail inside the Claude desktop app, are reported with the remedy.
+- Windows: one daemon per project whatever the spelling of its path (drive letter case, 8.3 short names, `\\?\`), and
+  paths in tool arguments, `--project`, `CLAUDE_PROJECT_DIR` and the hook may use the Git Bash (`/c/…`) and WSL
+  (`/mnt/c/…`) spellings.
+- Windows: Unilens no longer keeps git, Unity or an editor from saving, renaming or deleting a file it reads, and it
+  loads analyzers and source generators from memory, so Unity can update packages and recompile while a daemon runs.
+  A write falls back to writing in place when another program holds the file open. While a daemon runs, the project
+  folder and the folders above it cannot be renamed or moved.
+- Windows: redirected output of every command is UTF-8, and a written file without line breaks gets `\n`, as on
+  macOS and Linux.
+- Windows scripts and CI: `scripts\package.ps1`, `check-install.ps1`, `test-launcher.ps1` and
+  `check-launcher-exe.ps1`. CI tests, packages and installs on Windows, and a release builds, publishes and verifies
+  both Windows zips.

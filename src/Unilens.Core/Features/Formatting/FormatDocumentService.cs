@@ -61,6 +61,7 @@ public sealed class FormatDocumentService
 
             Document formatted = await Formatter.FormatAsync(document, span, cancellationToken: cancellationToken).ConfigureAwait(false);
             SourceText newText = await KeepAttributeListSpacingAsync(document, formatted, span, cancellationToken).ConfigureAwait(false);
+            newText = FormatterLineEndings.Match(text, newText, _session.GetEditorConfigOptions(document.FilePath!));
             if (!newText.ContentEquals(text))
             {
                 newSolution = newSolution.WithDocumentText(solution.GetDocumentIdsWithFilePath(document.FilePath), newText, PreservationMode.PreserveIdentity);

@@ -6,13 +6,14 @@ using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using Unilens.Daemon;
+using Unilens.Tests.Infrastructure;
 
 namespace Unilens.Tests.Daemon;
 
 /// <summary>How a stopping daemon lets the requests in flight finish before it closes their connections.</summary>
 public sealed class InFlightRequestsTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.Connection)]
     public async Task DrainWaitsForTheAnswersInFlightAndTakesNoNewRequests()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -73,7 +74,7 @@ public sealed class InFlightRequestsTests
         await Task.WhenAny(serving, Task.Delay(TimeSpan.FromSeconds(5), CancellationToken.None));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.Connection)]
     public async Task DrainDoesNotWaitForAnOpenSubscriptionsListen()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

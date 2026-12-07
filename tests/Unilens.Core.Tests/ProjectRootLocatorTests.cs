@@ -8,8 +8,8 @@ public sealed class ProjectRootLocatorTests
     [Fact]
     public void ReturnsNullOutsideUnityProject()
     {
-        string folder = Directory.CreateTempSubdirectory("unilens-").FullName;
-        Assert.Null(ProjectRootLocator.Find(folder));
+        using TempFolder temp = TempFolder.Create();
+        Assert.Null(ProjectRootLocator.Find(temp.RootPath));
     }
 
     [Fact]
@@ -77,7 +77,7 @@ public sealed class ProjectRootLocatorTests
         temp.UnityProject("Library/Game");
         temp.UnityProject("node_modules/Game");
         temp.UnityProject("Samples~/Game");
-        Directory.CreateSymbolicLink(Path.Combine(temp.RootPath, "Linked"), elsewhere.UnityProject("Game"));
+        FileLinks.CreateDirectoryLink(Path.Combine(temp.RootPath, "Linked"), elsewhere.UnityProject("Game"));
 
         ProjectDiscovery discovery = ProjectRootLocator.Discover(temp.RootPath);
 
@@ -111,5 +111,32 @@ public sealed class ProjectRootLocatorTests
 
         Assert.False(ProjectRootLocator.Discover(home).SearchedBelow);
         Assert.False(ProjectRootLocator.Discover(Path.GetPathRoot(home) ?? "/").SearchedBelow);
+    }
+
+    [Fact]
+    public void TakesTheHomeFolderInAnyCaseOnWindowsOnly()
+    {
+        using TempFolder temp = TempFolder.Create();
+        string home = temp.Folder("Users/Dev");
+        string otherCase = home.ToUpperInvariant();
+        if (OperatingSystem.IsWindows())
+        {
+            otherCase = char.ToLowerInvariant(otherCase[0]) + otherCase[1..];
+        }
+
+        Assert.True(ProjectRootLocator.IsHomeOrAbove(home, home));
+        Assert.True(ProjectRootLocator.IsHomeOrAbove(Path.GetDirectoryName(home)!, home));
+        Assert.False(ProjectRootLocator.IsHomeOrAbove(temp.Folder("Users/Dev/Projects"), home));
+        // macOS ignores case as well, but its guard keeps comparing exactly.
+        Assert.Equal(OperatingSystem.IsWindows(), ProjectRootLocator.IsHomeOrAbove(otherCase, home));
+        Assert.Equal(OperatingSystem.IsWindows(), ProjectRootLocator.IsHomeOrAbove(Path.GetDirectoryName(otherCase)!, home));
+        string fileSystemRoot = Path.GetPathRoot(home)!;
+        Assert.True(ProjectRootLocator.IsHomeOrAbove(Path.TrimEndingDirectorySeparator(fileSystemRoot), home));
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.True(ProjectRootLocator.IsHomeOrAbove(char.ToLowerInvariant(fileSystemRoot[0]) + fileSystemRoot[1..], home));
+            string realHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            Assert.False(ProjectRootLocator.Discover(realHome.ToLowerInvariant()).SearchedBelow);
+        }
     }
 }

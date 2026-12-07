@@ -1,0 +1,55 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The plugin's entry point on Windows, plugin\bin\unilens.exe: a port of the POSIX sh launcher plugin/bin/unilens.
+    It runs on the .NET Framework that every supported Windows has, so it needs nothing installed. The build is
+    deterministic, so that CI can rebuild it and compare the bytes with the committed file
+    (scripts/check-launcher-exe.ps1). Nothing here copies into plugin/; that script does with -Update.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <AssemblyName>unilens</AssemblyName>
+    <RootNamespace>Unilens.Launcher</RootNamespace>
+    <!-- Other launchers recognize a copy of this program on PATH by its product name. -->
+    <Product>Unilens launcher</Product>
+    <AssemblyTitle>Unilens launcher</AssemblyTitle>
+    <Description>Starts Unilens for the Claude Code plugin on Windows: finds or downloads the build and runs it.</Description>
+    <!--
+      The launcher reads the plugin's version from plugin.json at run time, as the sh launcher does, so a release does
+      not change its bytes. This version changes only with the launcher.
+    -->
+    <Version>1.0.0</Version>
+    <!-- What Directory.Build.props sets for the net10.0 projects and .NET Framework does not have. -->
+    <RollForward />
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <SatelliteResourceLanguages />
+    <!-- One file: no app.config, no PDB, AnyCPU that runs natively on x64 and on Arm64 with .NET Framework 4.8.1. -->
+    <GenerateSupportedRuntime>false</GenerateSupportedRuntime>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <Deterministic>true</Deterministic>
+    <!--
+      A deterministic build gives the same bytes only with the same compiler and language version: the compiler comes
+      from the Microsoft.Net.Compilers.Toolset package, never from the SDK, which global.json lets roll forward.
+    -->
+    <LangVersion>13</LangVersion>
+    <!--
+      The SDK's code-style analyzers are built against the SDK's own compiler, which rolls forward while this one is
+      pinned. A newer SDK's analyzers then cannot load into this compiler (CS9057): they are skipped with a warning
+      instead of failing the build of the whole solution. They do not change the emitted bytes.
+    -->
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);CS9057</WarningsNotAsErrors>
+    <PathMap>$(MSBuildProjectDirectory)=/_/</PathMap>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.Net.Compilers.Toolset" PrivateAssets="all" />
+    <Reference Include="System.IO.Compression" />
+  </ItemGroup>
+</Project>

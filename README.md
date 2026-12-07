@@ -30,19 +30,26 @@ IDE gives a person:
 
 ## Requirements
 
-- macOS or Linux. The Claude Code plugin needs no .NET: it downloads a self-contained build for your platform from
-  this repository's GitHub releases ([What the plugin downloads and runs](#what-the-plugin-downloads-and-runs)).
+- macOS, Linux or Windows. The Claude Code plugin needs no .NET: it downloads a self-contained build for your platform
+  from this repository's GitHub releases ([What the plugin downloads and runs](#what-the-plugin-downloads-and-runs)).
   Release builds exist for:
   - macOS 15 or later, on Apple silicon or Intel;
   - Linux on x64 or Arm64 with glibc 2.27 or later. There is no release build for musl (Alpine); build from source
-    there with `UNILENS_RID=linux-musl-x64 scripts/install.sh` (or `linux-musl-arm64`).
+    there with `UNILENS_RID=linux-musl-x64 scripts/install.sh` (or `linux-musl-arm64`);
+  - Windows 10 or 11 on x64 or Arm64, from version 0.2.0. Until that release, install from source on Windows
+    ([Windows](#windows)).
 
   These are the limits of .NET 10, which every build carries: its
   [list of supported OS versions](https://github.com/dotnet/core/blob/main/release-notes/10.0/supported-os.md) names
   macOS 15, 26 and 27 on Arm64 and x64, and glibc 2.27 (that of Ubuntu 18.04) for Linux on Arm64 and x64. Unilens is
-  developed and tested on macOS (Apple silicon). Windows is not supported yet.
+  developed and tested on macOS (Apple silicon) and Windows 11 (x64).
+- Claude Code 2.1.139 or later: the plugin's hook uses the exec form. On Windows, 2.1.301 or later, which starts the
+  plugin's command as `unilens.exe` (checked with the CLI 2.1.337 and the desktop app's 2.1.335).
 - The plugin downloads with `curl`, and checks and unpacks with `sha256sum`, `shasum` or `openssl`, `gzip` and `tar`.
-  macOS has what it needs; on Linux, install `curl` if it is missing.
+  macOS has what it needs; on Linux, install `curl` if it is missing. On Windows the plugin's launcher,
+  `unilens.exe`, uses the `curl.exe` and the .NET Framework 4.8 that Windows 10 (from version 1903) and 11 include;
+  it needs no Git Bash.
+- On Windows: the builds are not signed, so Windows does not run them while Smart App Control is on.
 - To build from source: the .NET SDK named in `global.json` (11.0.100 or newer). The build is self-contained, so
   running it needs no .NET installation.
 - A Unity project whose IDE package (Rider, Visual Studio or Visual Studio Code) writes the `.sln` and `.csproj`
@@ -86,7 +93,9 @@ runs.
 - **What.** The plugin's launcher, [`plugin/bin/unilens`](plugin/bin/unilens), a readable `sh` script, downloads
   `unilens-<version>-<platform>.tar.gz` (about 40 MB) and `SHA256SUMS` from the GitHub release `v<version>` of this
   repository. `<version>` is the plugin's version, and `<platform>` is `osx-arm64`, `osx-x64`, `linux-x64` or
-  `linux-arm64`. The files come from `github.com`, which redirects to `release-assets.githubusercontent.com`. curl may
+  `linux-arm64`. On Windows the launcher is `plugin/bin/unilens.exe`, built from
+  [`src/Unilens.Launcher`](src/Unilens.Launcher), and the file is `unilens-<version>-<platform>.zip` for `win-x64` or
+  `win-arm64`. The files come from `github.com`, which redirects to `release-assets.githubusercontent.com`. curl may
   use only HTTPS, also for redirects, and reads your `~/.curlrc` (a proxy, a CA bundle).
 - **When.** While no build of the plugin's version is installed: when a session starts the MCP server, or when Claude
   runs `unilens` in its shell. The edit hook never downloads. A failed download starts again from the beginning at
@@ -101,14 +110,16 @@ runs.
   of a release and attests them, and the Release workflow fails when `gh release verify` finds no attestation. The
   launcher does not check the attestation. The checksum comes from the same release, so it catches a broken,
   truncated or replaced download; the trust rests on HTTPS to GitHub and on this repository. To check an archive
-  yourself: `gh release verify-asset v<version> unilens-<version>-<platform>.tar.gz -R Aleshmandr/unilens`.
+  yourself: `gh release verify-asset v<version> unilens-<version>-<platform>.tar.gz -R Aleshmandr/unilens` (`.zip` for
+  Windows).
 - **What runs.** From that folder: the MCP server of every Claude Code session (`unilens mcp`), one daemon per Unity
   project, which exits 30 minutes after its last session, the edit hook, and `unilens` when Claude runs it in its
   shell. The daemon loads the project's own analyzers and source generators, as Unity does.
 - **Network.** Unilens itself opens no network connection: the server, the hook and `unilens call` talk to the daemon
-  through a Unix socket. Only the launcher's download uses the network.
+  through a Unix domain socket, on Windows too. Only the launcher's download uses the network.
 - **Opting out.** A build of your own takes precedence, and while one is found nothing is downloaded: `UNILENS_BIN`,
-  `~/.unilens/bin` from `scripts/install.sh`, or `unilens` on `PATH`. `UNILENS_DOWNLOAD=0` turns downloads off.
+  `~/.unilens/bin` from `scripts/install.sh` (`%USERPROFILE%\.unilens\bin` from `scripts\install.ps1`), or `unilens`
+  on `PATH`. `UNILENS_DOWNLOAD=0` turns downloads off.
   `UNILENS_RELEASE_URL` replaces `https://github.com/Aleshmandr/unilens/releases/download` with a mirror (`https://`)
   or a folder (`file://`) with the same `v<version>/` layout. Set them in the environment of Claude Code, for example
   in the `env` object of `~/.claude/settings.json`.
@@ -155,6 +166,32 @@ a registration by hand, at its `unilens`. On macOS, an archive downloaded in a b
 copies the quarantine to the files, and Gatekeeper then blocks the executable, which has only an ad-hoc signature:
 run `xattr -dr com.apple.quarantine <folder>` first. The plugin's own downloads are not quarantined.
 
+### Windows
+
+In PowerShell, with the .NET SDK named in `global.json` (Git Bash is not needed):
+
+```powershell
+git clone https://github.com/Aleshmandr/unilens.git Unilens
+cd Unilens
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1
+claude plugin marketplace add "$PWD"
+claude plugin install unilens@unilens --scope user
+```
+
+`scripts\install.ps1` publishes a self-contained build into `%USERPROFILE%\.unilens\bin` (set `UNILENS_INSTALL_DIR`
+for another folder) and prints the commands that connect it to Claude Code, as `install.sh` does. Windows PowerShell
+runs scripts only with an execution policy that allows them, hence `-ExecutionPolicy Bypass`.
+
+- Close the Claude Code sessions that use Unilens before you run it again: Windows cannot replace the folder while a
+  session runs `unilens.exe` from it. The script then names the processes and stops without changing anything.
+- Close them also before `git pull` in a checkout added as the marketplace, hidden sessions of the desktop app
+  included: Windows does not let git replace `plugin\bin\unilens.exe` while a session runs it, and the pull stops
+  halfway (`unable to unlink old 'plugin/bin/unilens.exe'`). To recover, close the sessions, run
+  `git reset --hard '@{u}'` (it discards local changes in the checkout) and run `install.ps1` again.
+- The builds are not signed. When Smart App Control is on, Windows does not run them, and the script says so.
+
+Check the install with `& "$env:USERPROFILE\.unilens\bin\unilens.exe" version`.
+
 ## Claude Code plugin
 
 The plugin in [`plugin/`](plugin/README.md) is the recommended way to use Unilens with Claude Code. Install it once
@@ -188,8 +225,9 @@ brings:
 The plugin's launcher runs the first of:
 
 1. `$UNILENS_BIN`, when it is set;
-2. `~/.unilens/bin/unilens`, the build of `scripts/install.sh` (while the script replaces that folder, the launcher
-   waits up to 10 seconds for it and never downloads instead);
+2. `~/.unilens/bin/unilens`, the build of `scripts/install.sh` (`%USERPROFILE%\.unilens\bin\unilens.exe` from
+   `scripts\install.ps1` on Windows; while the script replaces that folder, the launcher waits up to 10 seconds for it
+   and never downloads instead);
 3. `unilens` on `PATH`, other than a copy of the launcher;
 4. the release build of the plugin's version in the plugin's data folder;
 5. that build, downloaded now;
@@ -203,7 +241,7 @@ the plugin loads from the checkout, so `git pull` and `scripts/install.sh` updat
 run `claude plugin disable unilens@unilens --scope local` there.
 
 Use either the plugin or the registration by hand below, not both: with both, two servers start and the hook runs
-twice. `scripts/install.sh` warns when it finds a registration by hand in your user configuration
+twice. `scripts/install.sh` (and `install.ps1`) warns when it finds a registration by hand in your user configuration
 (`~/.claude.json` and `~/.claude/settings.json`); it does not look into projects' `.mcp.json` and
 `.claude/settings*.json` files.
 
@@ -233,7 +271,14 @@ For diagnostics after every edit, add a `PostToolUse` hook to `~/.claude/setting
 }
 ```
 
-The server and the hook then work as in the plugin, without the skill and without `unilens` in Claude's shell.
+On Windows, give the hook in exec form (Claude Code 2.1.139 or later), which runs the executable without a shell:
+
+```json
+{ "type": "command", "command": "C:\\Users\\you\\.unilens\\bin\\unilens.exe", "args": ["hook", "claude-post-tool-use"], "timeout": 30 }
+```
+
+`scripts\install.ps1` prints both commands with your paths. The server and the hook then work as in the plugin,
+without the skill and without `unilens` in Claude's shell.
 
 ## Other MCP clients
 
@@ -323,6 +368,8 @@ It exits after 30 minutes without connections.
 - The dependents check after an edit finds candidate files by name and has a time budget (5 seconds by
   default). It does not follow breakage further than the files that name a changed declaration.
 - No automatic code fixes yet (`fix_diagnostics`).
+- On Windows, while a daemon runs for a project, the project folder and the folders above it cannot be renamed or
+  moved: run `unilens stop` first. Unity can still update packages and recompile meanwhile.
 - One daemon per project uses about 1 GB of memory on a project with 2,800 files.
 
 ## License

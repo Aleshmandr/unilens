@@ -4,7 +4,10 @@ using Microsoft.Extensions.Logging;
 
 namespace Unilens.Daemon;
 
-/// <summary>Writes log lines to the daemon log file. The file is rotated at start when it is larger than 10 MB.</summary>
+/// <summary>
+/// Writes log lines to the daemon log file. The file is rotated at start when it is larger than 10 MB, unless another
+/// program holds it so that it cannot be moved; then it grows until a later start.
+/// </summary>
 internal sealed class FileLoggerProvider : ILoggerProvider
 {
     private const long RotateSize = 10 * 1024 * 1024;
@@ -15,14 +18,28 @@ internal sealed class FileLoggerProvider : ILoggerProvider
     public FileLoggerProvider(string path)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        FileInfo info = new(path);
-        if (info.Exists && info.Length > RotateSize)
+        string? rotationProblem = null;
+        try
         {
-            File.Move(path, path + ".1", overwrite: true);
+            FileInfo info = new(path);
+            if (info.Exists && info.Length > RotateSize)
+            {
+                File.Move(path, path + ".1", overwrite: true);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // On Windows a program that holds the log without sharing delete (an editor, a viewer) blocks the move. A
+            // daemon that failed to start for it would not even say why.
+            rotationProblem = exception.Message;
         }
 
         FileStream stream = new(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
         _writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
+        if (rotationProblem is not null)
+        {
+            Write(LogLevel.Warning, nameof(FileLoggerProvider), $"Cannot rotate the log {path}, so it grows on: {rotationProblem}", exception: null);
+        }
     }
 
     public ILogger CreateLogger(string categoryName) => new FileLogger(this, ShortCategory(categoryName));

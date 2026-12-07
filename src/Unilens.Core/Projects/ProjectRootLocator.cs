@@ -149,21 +149,31 @@ public static class ProjectRootLocator
         return (projects, cut);
     }
 
-    private static bool IsHomeOrAbove(string folder)
+    private static bool IsHomeOrAbove(string folder) =>
+        IsHomeOrAbove(folder, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+
+    /// <summary>
+    /// Whether <paramref name="folder"/> (a full path) is the root of a file system, the home folder or a folder above it.
+    /// On Windows in any case: <c>c:\users\x</c> is the home folder <c>C:\Users\x</c>.
+    /// </summary>
+    internal static bool IsHomeOrAbove(string folder, string home)
     {
-        if (Path.GetPathRoot(folder) is { Length: > 0 } fileSystemRoot && Path.TrimEndingDirectorySeparator(fileSystemRoot) == folder)
+        // Windows only: agents there spell the drive and the user folder in either case. macOS ignores case too, but
+        // this guard keeps the exact comparison it has always made there.
+        StringComparison comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (Path.GetPathRoot(folder) is { Length: > 0 } fileSystemRoot
+            && string.Equals(Path.TrimEndingDirectorySeparator(fileSystemRoot), folder, comparison))
         {
             return true;
         }
 
-        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (home.Length == 0)
         {
             return false;
         }
 
         home = Path.TrimEndingDirectorySeparator(Path.GetFullPath(home));
-        return string.Equals(home, folder, StringComparison.Ordinal)
-            || home.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+        return string.Equals(home, folder, comparison)
+            || home.StartsWith(folder + Path.DirectorySeparatorChar, comparison);
     }
 }

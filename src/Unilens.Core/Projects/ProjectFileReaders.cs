@@ -29,7 +29,7 @@ internal static class CsprojReader
         string directory = System.IO.Path.GetDirectoryName(path)!;
         string name = System.IO.Path.GetFileNameWithoutExtension(path);
         XDocument document;
-        using (FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        using (FileStream stream = SharedFiles.OpenRead(path))
         {
             document = XDocument.Load(stream);
         }
@@ -171,7 +171,7 @@ internal static partial class SolutionReader
     {
         string directory = Path.GetDirectoryName(solutionPath)!;
         List<string> result = [];
-        foreach (string line in File.ReadLines(solutionPath))
+        foreach (string line in SharedFiles.ReadLines(solutionPath))
         {
             Match match = ProjectLine().Match(line);
             if (match.Success)

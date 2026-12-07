@@ -7,9 +7,10 @@ to set up per project and nothing to write into a project's `CLAUDE.md` or `AGEN
 | File | What it does |
 |---|---|
 | `.claude-plugin/plugin.json` | The plugin manifest. Its `version` names the Unilens release the launcher downloads, and its `repository` the GitHub repository that publishes it. |
-| `bin/unilens` | A POSIX `sh` launcher that finds or downloads the Unilens executable and replaces itself with it (`exec`). |
-| `.mcp.json` | Registers the MCP server `unilens`, started as `/bin/sh "${CLAUDE_PLUGIN_ROOT}/bin/unilens" mcp`. |
-| `hooks/hooks.json` | A `PostToolUse` hook on `Edit`, `Write` and `MultiEdit` that runs the launcher with `hook claude-post-tool-use`: compiler errors of an edited `.cs` file reach Claude right after the edit. |
+| `bin/unilens` | A POSIX `sh` launcher (mode 755, first line `#!/bin/sh`) that finds or downloads the Unilens executable and replaces itself with it (`exec`). Under Git Bash, MSYS2 and Cygwin it hands over to `bin/unilens.exe` at once. |
+| `bin/unilens.exe` | The launcher on Windows, the same in C# on .NET Framework 4.8, built from [`src/Unilens.Launcher`](../src/Unilens.Launcher). It runs the executable as its child and waits for it. |
+| `.mcp.json` | Registers the MCP server `unilens`: `"command": "${CLAUDE_PLUGIN_ROOT}/bin/unilens"` without an extension, `"args": ["mcp"]`. macOS and Linux run `bin/unilens` by its `#!/bin/sh` line; Windows runs `bin/unilens.exe`. |
+| `hooks/hooks.json` | A `PostToolUse` hook on `Edit`, `Write` and `MultiEdit` in exec form (`command` and `args`, no shell) that runs the same command with `hook claude-post-tool-use`: compiler errors of an edited `.cs` file reach Claude right after the edit. |
 | `skills/unilens/SKILL.md` | A skill with the details: which tool answers which question, how to address symbols, how to preview refactorings, how to look up another Unity project. |
 
 The marketplace that lists the plugin is `.claude-plugin/marketplace.json` at the repository root (marketplace
@@ -26,17 +27,24 @@ Start a new session, or run `/reload-plugins` in an open one. Local sessions of 
 user settings, so the plugin is there too. The plugin needs no .NET: in its first session it downloads the Unilens
 build of its version for your platform ([What the plugin downloads and runs](#what-the-plugin-downloads-and-runs)).
 Release builds exist for macOS 15 or later (Apple silicon and Intel) and for Linux on x64 and Arm64 with glibc 2.27
-or later.
+or later, and from version 0.2.0 for Windows 10 and 11 on x64 and Arm64; until then, build it on Windows with
+`scripts\install.ps1` ([Build from source](../README.md#windows)). The Windows builds are not signed, so Windows does
+not run them while Smart App Control is on.
+
+The plugin needs Claude Code 2.1.139 or later, which runs a hook in exec form. On Windows it needs 2.1.301 or later,
+which starts the extensionless command of `.mcp.json` and `hooks.json` as `bin/unilens.exe`; it was checked with the
+CLI 2.1.337 and the desktop app's 2.1.335. An older version ignores the hook's `args` and runs the launcher without
+arguments after every edit; the launcher then prints one usage line and exits 0.
 
 To update, run `claude plugin marketplace update unilens` and `claude plugin update unilens@unilens`, then start a new
 session. By default Claude Code updates only Anthropic's own marketplaces by itself; auto-update for `unilens` can be
 turned on in `/plugin` → Marketplaces.
 
-To use a build of your own, run `scripts/install.sh` in a checkout of the repository: it builds Unilens into
-`~/.unilens/bin`, which the launcher runs before any release build. Run it again after every pull: the server, its
-instructions, project discovery and the hook are in the executable, not in this folder, so a plugin newer than the
-installed executable describes tools the executable may not have. To load the plugin from the checkout as well, add
-the checkout as the marketplace instead of GitHub:
+To use a build of your own, run `scripts/install.sh` in a checkout of the repository (`scripts\install.ps1` on
+Windows): it builds Unilens into `~/.unilens/bin`, which the launcher runs before any release build. Run it again
+after every pull: the server, its instructions, project discovery and the hook are in the executable, not in this
+folder, so a plugin newer than the installed executable describes tools the executable may not have. To load the
+plugin from the checkout as well, add the checkout as the marketplace instead of GitHub:
 
 ```bash
 claude plugin marketplace add /path/to/Unilens
@@ -53,9 +61,10 @@ a project's `.mcp.json` or `.claude/settings*.json`.
 - **What.** The launcher, [`bin/unilens`](bin/unilens), a readable `sh` script, downloads
   `unilens-<version>-<platform>.tar.gz` (about 40 MB) and `SHA256SUMS` from the GitHub release `v<version>` of the
   repository in `plugin.json`, https://github.com/Aleshmandr/unilens. `<version>` is the plugin's version, and
-  `<platform>` is `osx-arm64`, `osx-x64`, `linux-x64` or `linux-arm64`. The files come from `github.com`, which
-  redirects to `release-assets.githubusercontent.com`. curl may use only HTTPS, also for redirects, and reads your
-  `~/.curlrc` (a proxy, a CA bundle).
+  `<platform>` is `osx-arm64`, `osx-x64`, `linux-x64` or `linux-arm64`. On Windows, [`bin/unilens.exe`](bin/unilens.exe)
+  downloads `unilens-<version>-<platform>.zip` for `win-x64` or `win-arm64` with the `curl.exe` of Windows. The files
+  come from `github.com`, which redirects to `release-assets.githubusercontent.com`. curl may use only HTTPS, also for
+  redirects, and reads your `~/.curlrc` (a proxy, a CA bundle).
 - **When.** While no build of the plugin's version is installed: when a session starts the MCP server, or when Claude
   runs `unilens` in its shell. The edit hook never downloads. A failed download starts again from the beginning at
   the next start, or, after an unusable download, at the first start an hour later. The download runs in the
@@ -69,12 +78,13 @@ a project's `.mcp.json` or `.claude/settings*.json`.
   a release and attests them, and the Release workflow fails when `gh release verify` finds no attestation. The
   launcher does not check the attestation. The checksum comes from the same release, so it catches a broken,
   truncated or replaced download; the trust rests on HTTPS to GitHub and on the repository. To check an archive
-  yourself: `gh release verify-asset v<version> unilens-<version>-<platform>.tar.gz -R Aleshmandr/unilens`.
+  yourself: `gh release verify-asset v<version> unilens-<version>-<platform>.tar.gz -R Aleshmandr/unilens` (`.zip` for
+  Windows).
 - **What runs.** From that folder: the MCP server of every Claude Code session (`unilens mcp`), one daemon per Unity
   project, which exits 30 minutes after its last session, the edit hook, and `unilens` when Claude runs it in its
   shell. The daemon loads the project's own analyzers and source generators, as Unity does.
 - **Network.** Unilens itself opens no network connection: the server, the hook and `unilens call` talk to the daemon
-  through a Unix socket. Only the launcher's download uses the network.
+  through a Unix domain socket, on Windows too. Only the launcher's download uses the network.
 - **Opting out.** A build of your own takes precedence, and while one is found nothing is downloaded: `UNILENS_BIN`,
   `~/.unilens/bin` from `scripts/install.sh`, or `unilens` on `PATH`. `UNILENS_DOWNLOAD=0` turns downloads off.
   `UNILENS_RELEASE_URL` replaces `https://github.com/Aleshmandr/unilens/releases/download` with a mirror (`https://`)
@@ -89,13 +99,15 @@ a project's `.mcp.json` or `.claude/settings*.json`.
 The launcher runs the first of:
 
 1. `$UNILENS_BIN`, when it is set. It must be the executable; anything else is an error, not a reason to look further.
-2. `~/.unilens/bin/unilens`, where `scripts/install.sh` installs. The script moves that folder to `bin.old`, copies
+2. `~/.unilens/bin/unilens`, where `scripts/install.sh` installs (`%USERPROFILE%\.unilens\bin\unilens.exe` from
+   `scripts\install.ps1` on Windows). The script moves that folder to `bin.old`, copies
    the new build into `bin`, marks it with `.unilens-install` and removes `bin.old`. While either folder exists without
    a complete build, the launcher waits for it until 10 seconds after it started, the MCP server no longer than it
    would wait for a download (the hook and `unilens launcher` do not wait). When the build is still incomplete, it
    tries `PATH` but downloads nothing.
 3. `unilens` on `PATH`, never a copy of the launcher, such as the `bin/unilens` of another plugin version: a file
-   that contains the word `__fetch-worker` is a launcher.
+   that contains the word `__fetch-worker` is a launcher, and on Windows a `unilens.exe` whose product name is
+   `Unilens launcher`.
 4. The release build of the plugin's version in the data folder, `builds/unilens-<version>-<platform>/`, which the
    download marks with `.unilens-download`.
 5. A download of that build, unless a hook runs, downloads are turned off, or a cooldown applies (below).
@@ -118,8 +130,10 @@ Run from anywhere else without `CLAUDE_PLUGIN_DATA`, it has no data folder and n
 **The platform** comes from `uname`: Darwin gives `osx`, Linux `linux`, `arm64` or `aarch64` gives `arm64`, `x86_64`
 or `amd64` gives `x64`. Linux is `linux-musl`, for which no release build is published, when
 `getconf GNU_LIBC_VERSION` fails and `ldd --version` names musl or `/lib/ld-musl-*` exists; a glibc system with
-Debian's `musl` package installed stays `linux`. A shell under Rosetta still gets `osx-arm64`. Other systems, such as
-Git Bash on Windows, have no release build: the hook stays silent, and the server serves the stand-in below.
+Debian's `musl` package installed stays `linux`. A shell under Rosetta still gets `osx-arm64`. On Windows,
+`bin/unilens.exe` takes `win-x64` or `win-arm64` from the native processor (`IsWow64Process2`), since it may itself run
+as emulated x64 on Arm64. Other systems have no release build: the hook stays silent, and the server serves the
+stand-in below.
 
 **The download** runs in a worker process detached in a session of its own, so neither a session that stops waiting nor
 a kill of the command's process group stops it. The worker holds the folder `lock` in the data folder, so sessions that
@@ -188,10 +202,35 @@ so that it neither talks to nor replaces the installed build's daemons. A releas
 `~/.unilens`, like a build of `scripts/install.sh`: one daemon per project, and a client of a newer version replaces
 the daemon of an older one.
 
-The configuration starts the launcher through `/bin/sh` with its path, so it depends neither on `PATH` (the desktop
-app and the CLI often lack `~/.unilens/bin` there) nor on the launcher's executable bit. Claude Code also puts the
-plugin's `bin/` folder on the `PATH` of Claude's Bash tool, after the user's own folders, so Claude can run
+The configuration starts the launcher by its full path, `${CLAUDE_PLUGIN_ROOT}/bin/unilens`, so it does not depend on
+`PATH` (the desktop app and the CLI often lack `~/.unilens/bin` there). On macOS and Linux it depends on the launcher's
+executable bit instead: `bin/unilens` must keep mode 100755 in git, and a home folder mounted `noexec` keeps it from
+starting, so that Claude Code skips the server for 15 minutes. Claude Code also puts the plugin's `bin/` folder on the
+`PATH` of Claude's Bash tool, after the user's own folders, so Claude can run
 `unilens call <tool> '<json>' --project <path>` in any session.
+
+On Windows the Bash tool runs Git Bash, where `unilens` is the `sh` launcher even with `unilens.exe` next to it. When
+`uname -s` gives `MINGW*`, `MSYS*` or `CYGWIN*`, the `sh` launcher therefore runs
+`exec "<its folder>/unilens.exe" "$@"` before anything else; Git Bash passes a JSON argument whole, and Unilens reads
+`--project /c/…` as `C:\…`. Use the Bash tool for `unilens call` on Windows: Windows PowerShell 5.1 drops the quotes
+inside a JSON argument. Run with no arguments, both launchers print one usage line and exit 0, with no lookup, wait or
+download.
+
+**On Windows** `bin/unilens.exe` follows the steps above with `%USERPROFILE%\.unilens` and the data folder under
+`%USERPROFILE%\.claude`, with these differences:
+
+- Windows has no `exec`, and Claude Code ends the server or the hook when the launcher exits. So the launcher runs the
+  executable as its child with its own standard handles, waits for it and exits with its exit code. It stays alive
+  for the whole session for the server and for each hook call. While it runs, `bin/unilens.exe` cannot be replaced or
+  deleted: close the sessions before `git pull` in a checkout used as the marketplace.
+- The download worker runs from a copy of the launcher in the data folder, `launcher\unilens.exe`, so a download that
+  outlives the session does not hold the plugin's folder. A short-lived starter (`__fetch-starter`) starts it detached.
+- It downloads with the `curl.exe` of Windows (Windows 10 1803 and later), checks the SHA-256 itself and unpacks the
+  zip itself; the zip must hold one folder of plain files with `unilens.exe` in it.
+- It removes old builds unless a running process has its executable in them, and nothing when it cannot list the
+  processes.
+- When Windows refuses to start the build (Smart App Control, for example), it says so: `unilens: cannot start
+  <path>: <error>`. The server then serves the stand-in, the hook exits 0, and other commands exit 126.
 
 ## What happens in a project
 
@@ -232,7 +271,10 @@ release ([Packaging and releases](../docs/development.md#packaging-and-releases)
 green Release run. A new install takes the plugin files of `master` with the version they name, so a change in
 `plugin/` that needs a newer executable goes into the release commit, together with the version change.
 
-Test a change of the launcher with `scripts/test-launcher.sh /bin/sh` and `scripts/test-launcher.sh /bin/dash`. Check
-the manifests with `claude plugin validate ./plugin --strict` and `claude plugin validate . --strict` from the
-repository root. [docs/development.md](../docs/development.md#the-claude-code-plugin) describes how to try the plugin
-without touching your own Claude Code configuration.
+Test a change of the launcher with `scripts/test-launcher.sh /bin/sh` and `scripts/test-launcher.sh /bin/dash`; keep
+`bin/unilens` at mode 100755 with `#!/bin/sh` as its first line, which CI checks. After a change of
+`src/Unilens.Launcher`, rebuild `bin/unilens.exe` with `scripts\check-launcher-exe.ps1 -Update`, test it with
+`scripts\test-launcher.ps1` and commit it with the source. Check the manifests with
+`claude plugin validate ./plugin --strict` and `claude plugin validate . --strict` from the repository root.
+[docs/development.md](../docs/development.md#the-claude-code-plugin) describes how to try the plugin without touching
+your own Claude Code configuration.

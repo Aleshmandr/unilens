@@ -203,7 +203,7 @@ public sealed class UnityAssetIndexTests
         Assert.Equal(2, harness.Index.FindReferencingFiles(PlayerScript).Count);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.Watcher)]
     public async Task RebuildsAfterLostWatcherEvents()
     {
         await using AssetIndexHarness harness = await AssetIndexHarness.CreateAsync(FixtureProject.Basic);
@@ -211,18 +211,18 @@ public sealed class UnityAssetIndexTests
 
         harness.Index.OnFileChanged(new FileChange(FileChangeKind.Overflow, string.Empty));
 
-        await WaitForAsync(() => harness.Index.FindReferencingFiles(PlayerScript).Any(r => r.File == "Assets/Prefabs/Late.prefab"));
+        await WaitForAsync(() => harness.Index.FindReferencingFiles(PlayerScript).Any(r => r.File == "Assets/Prefabs/Late.prefab"), TestContext.Current.CancellationToken);
         Assert.Equal(AssetIndexState.Ready, harness.Index.State);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.Watcher)]
     public async Task FollowsTheSessionsFileWatcher()
     {
         await using AssetIndexHarness harness = await AssetIndexHarness.CreateAsync(FixtureProject.Basic, watchFiles: true);
 
         harness.Fixture.WriteText("Assets/Prefabs/Watched.prefab", $"%YAML 1.1\n  a: {{fileID: 1, guid: {PlayerScript}, type: 3}}\n");
 
-        await WaitForAsync(() => harness.Index.FindReferencingFiles(PlayerScript).Any(r => r.File == "Assets/Prefabs/Watched.prefab"));
+        await WaitForAsync(() => harness.Index.FindReferencingFiles(PlayerScript).Any(r => r.File == "Assets/Prefabs/Watched.prefab"), TestContext.Current.CancellationToken);
     }
 
     [Fact]
@@ -268,13 +268,13 @@ public sealed class UnityAssetIndexTests
         Assert.Contains(services, d => d.ServiceType == typeof(SerializedFieldService));
     }
 
-    private static async Task WaitForAsync(Func<bool> condition)
+    private static async Task WaitForAsync(Func<bool> condition, CancellationToken cancellationToken)
     {
         DateTime deadline = DateTime.UtcNow.AddSeconds(20);
         while (!condition())
         {
             Assert.True(DateTime.UtcNow < deadline, "The index did not see the change in time.");
-            await Task.Delay(50, Token);
+            await Task.Delay(50, cancellationToken);
         }
     }
 

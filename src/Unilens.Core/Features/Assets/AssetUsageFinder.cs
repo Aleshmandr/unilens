@@ -720,7 +720,7 @@ internal sealed class AssetUsageFinder
 
             try
             {
-                string text = File.ReadAllText(_index.Session.ToAbsolutePath(relative));
+                string text = SharedFiles.ReadAllText(_index.Session.ToAbsolutePath(relative));
                 return text.StartsWith("%YAML", StringComparison.Ordinal) ? UnityYamlFile.Parse(relative, text) : null;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

@@ -103,19 +103,26 @@ public sealed class OrganizeUsingsService
             }
         }
 
-        if (options.Sort)
+        if (!options.Sort)
         {
-            IReadOnlyDictionary<string, string> editorConfig = _session.GetEditorConfigOptions(document.FilePath!);
-            CompilationUnitSyntax before = (CompilationUnitSyntax)(await current.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false))!;
-            current = await Formatter.OrganizeImportsAsync(current, cancellationToken).ConfigureAwait(false);
-            if (!editorConfig.ContainsKey("dotnet_separate_import_directive_groups"))
-            {
-                CompilationUnitSyntax after = (CompilationUnitSyntax)(await current.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false))!;
-                current = current.WithSyntaxRoot(RestoreGroups(before, after));
-            }
+            return (document, await current.GetTextAsync(cancellationToken).ConfigureAwait(false), removed, kept);
         }
 
-        return (document, await current.GetTextAsync(cancellationToken).ConfigureAwait(false), removed, kept);
+        IReadOnlyDictionary<string, string> editorConfig = _session.GetEditorConfigOptions(document.FilePath!);
+        CompilationUnitSyntax before = (CompilationUnitSyntax)(await current.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false))!;
+        current = await Formatter.OrganizeImportsAsync(current, cancellationToken).ConfigureAwait(false);
+        if (!editorConfig.ContainsKey("dotnet_separate_import_directive_groups"))
+        {
+            CompilationUnitSyntax after = (CompilationUnitSyntax)(await current.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false))!;
+            current = current.WithSyntaxRoot(RestoreGroups(before, after));
+        }
+
+        // The blank lines between groups come from the formatter's new-line option.
+        SourceText text = FormatterLineEndings.Match(
+            await document.GetTextAsync(cancellationToken).ConfigureAwait(false),
+            await current.GetTextAsync(cancellationToken).ConfigureAwait(false),
+            editorConfig);
+        return (document, text, removed, kept);
     }
 
     /// <summary>The usings the compiler reports as unnecessary or duplicated in every project that compiles the file.</summary>

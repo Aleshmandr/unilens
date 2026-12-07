@@ -64,12 +64,17 @@ public sealed class PackageSourceLocator
         foreach (string file in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!File.Exists(file))
+            string text;
+            try
             {
+                text = await SharedFiles.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Missing or unreadable (a package being updated): it declares nothing this query can show.
                 continue;
             }
 
-            string text = await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false);
             if (!text.Contains(outer.Name, StringComparison.Ordinal))
             {
                 continue;

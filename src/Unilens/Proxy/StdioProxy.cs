@@ -59,9 +59,10 @@ internal sealed class StdioProxy
         {
             string root = _client.Identity.ProjectRoot;
             string log = _client.Paths.LogFile(_client.Identity.Id);
-            await Console.Error.WriteLineAsync($"unilens: cannot start or reach the daemon for {root} (log: {log})").ConfigureAwait(false);
+            string? problem = _client.Paths.FindProblem();
+            await Console.Error.WriteLineAsync($"unilens: cannot start or reach the daemon for {root} (log: {log}){(problem is null ? null : ". " + problem)}").ConfigureAwait(false);
             return await FallbackServer.RunAsync(
-                $"Unilens could not start or reach its daemon for {root}, so it serves nothing in this session (daemon log: {log}). " +
+                $"Unilens could not start or reach its daemon for {root}, so it serves nothing in this session (daemon log: {log}).{(problem is null ? null : " " + problem)} " +
                     "After fixing the cause, reconnect the unilens server (/mcp in Claude Code) or start a new session.",
                 $"Unilens could not start for the Unity project at {root} (log: {log}), so its tools are unavailable in this session: use grep and Read for C#.",
                 stdin,

@@ -23,6 +23,31 @@
 # error and exits with 127. `unilens launcher` shows which executable runs and the state of the download, and
 # `unilens launcher fetch` downloads now; the executable never defines these commands.
 
+# Without arguments there is nothing to run: the usage at once, without the lookup, a wait or a download.
+if [ "$#" -eq 0 ]; then
+    printf '%s\n' "usage: unilens <command> [arguments]; \`unilens --help\` lists the commands, \`unilens launcher\` shows which build runs"
+    exit 0
+fi
+
+# In Git Bash, MSYS2 and Cygwin the Windows launcher next to this script does all of it, with Windows paths and
+# processes. $0 may be a Windows path with backslashes, or a bare name that bash found on PATH (`sh unilens`).
+case $(uname -s 2> /dev/null) in
+    MINGW* | MSYS* | CYGWIN*)
+        case $0 in
+            */* | *\\*) here=${0%[/\\]*} ;;
+            *)
+                here=.
+                if ! [ -f "$0" ] && found=$(command -v "$0" 2> /dev/null); then
+                    case $found in
+                        */*) here=${found%/*} ;;
+                    esac
+                fi
+                ;;
+        esac
+        exec "$here/unilens.exe" "$@"
+        ;;
+esac
+
 self=$0
 case $self in
     /*) ;;

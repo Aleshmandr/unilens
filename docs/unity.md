@@ -149,6 +149,12 @@ applies them, so answers never lag behind the disk:
 Local `file:` packages outside the project folder are not watched; their scripts are refreshed when a tool
 reads them, and fully when the project files change or on `reload_workspace`.
 
+On Windows, Unilens reads every project file with sharing that lets other programs write, rename and delete it
+meanwhile, keeps it open no longer than one read, and loads analyzers and source generators from a copy in memory,
+so Unity can update packages and recompile while a daemon runs. The watchers hold their folders open, though: while a
+daemon runs for a project, the project folder and the folders above it cannot be renamed or moved (deleting works).
+Run `unilens stop` first.
+
 ## `.meta` files
 
 Unity identifies every asset, scripts included, by the GUID in its `.meta` file; scenes, prefabs and assets

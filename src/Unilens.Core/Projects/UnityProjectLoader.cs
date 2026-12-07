@@ -488,7 +488,7 @@ public static class EditorConfigFiles
     {
         try
         {
-            foreach (string line in File.ReadLines(path))
+            foreach (string line in SharedFiles.ReadLines(path))
             {
                 string trimmed = line.Trim();
                 if (trimmed.StartsWith('['))

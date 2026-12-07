@@ -45,7 +45,7 @@ public static class TextFiles
                     return null;
                 }
 
-                byte[] bytes = File.ReadAllBytes(path);
+                byte[] bytes = SharedFiles.ReadAllBytes(path);
                 Encoding encoding = DetectEncoding(bytes);
                 SourceText text = SourceText.From(bytes, bytes.Length, encoding, SourceHashAlgorithm.Sha256);
                 return new LoadedText(text, stamp.Value with { Length = bytes.Length });
@@ -176,7 +176,8 @@ public static class TextFiles
     /// <summary>
     /// Decides how to write a file. An existing file keeps its byte order mark, its dominant line ending and its final
     /// newline unless <c>.editorconfig</c> sets <c>end_of_line</c> or <c>insert_final_newline</c>. A new file follows
-    /// <c>.editorconfig</c> (<c>charset</c> too) and otherwise uses the line endings of <paramref name="text"/>.
+    /// <c>.editorconfig</c> (<c>charset</c> too) and otherwise uses the line endings of <paramref name="text"/>, or
+    /// <c>"\n"</c> when it has none.
     /// </summary>
     public static TextFileFormat GetFormat(string path, string text, IReadOnlyDictionary<string, string> editorConfig)
     {
@@ -186,7 +187,7 @@ public static class TextFiles
         {
             if (File.Exists(path))
             {
-                byte[] bytes = File.ReadAllBytes(path);
+                byte[] bytes = SharedFiles.ReadAllBytes(path);
                 encoding = DetectEncoding(bytes);
                 existing = encoding.GetString(bytes, encoding.GetPreamble().Length, bytes.Length - encoding.GetPreamble().Length);
             }
@@ -209,7 +210,8 @@ public static class TextFiles
             "lf" => "\n",
             "crlf" => "\r\n",
             "cr" => "\r",
-            _ => (existing is not null ? GetDominantLineEnding(existing) : null) ?? GetDominantLineEnding(text) ?? Environment.NewLine,
+            // Not Environment.NewLine: the same edit writes the same bytes on every platform.
+            _ => (existing is not null ? GetDominantLineEnding(existing) : null) ?? GetDominantLineEnding(text) ?? "\n",
         };
 
         bool? finalNewline = editorConfig.GetValueOrDefault("insert_final_newline") switch
@@ -265,9 +267,10 @@ public static class TextFiles
             {
                 File.Move(temporary, target, overwrite: exists);
             }
-            catch (IOException) when (exists && OperatingSystem.IsWindows())
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException && exists && OperatingSystem.IsWindows())
             {
-                // Another process holds the file without sharing its deletion; write it in place as an editor would.
+                // Windows refuses to replace a file another process has open (access denied, or a sharing violation
+                // without delete sharing); write it in place as an editor would.
                 using FileStream stream = new(target, FileMode.Create, FileAccess.Write, FileShare.Read);
                 stream.Write(preamble);
                 stream.Write(body);

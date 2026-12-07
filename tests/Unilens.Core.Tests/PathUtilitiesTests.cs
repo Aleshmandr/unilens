@@ -1,3 +1,5 @@
+using Unilens.Tests.Infrastructure;
+
 namespace Unilens.Tests;
 
 public sealed class PathUtilitiesTests
@@ -42,6 +44,8 @@ public sealed class PathUtilitiesTests
     [Fact]
     public void ResolvesSymbolicLinksAlongAPath()
     {
+        // Relative links: a junction always names an absolute path.
+        FileLinks.SkipUnlessSymbolicLinksWork();
         string folder = Directory.CreateTempSubdirectory("unilens-links-").FullName;
         try
         {

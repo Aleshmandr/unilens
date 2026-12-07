@@ -95,9 +95,56 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+  # Windows packs a zip with its own scripts, in PowerShell 7, and checks it through plugin/bin/unilens.exe. The builds
+  # are not signed (docs/windows.md, decision 8).
+  build-windows:
+    name: Build ${{ matrix.rid }}
+    needs: check
+    strategy:
+      fail-fast: true
+      matrix:
+        # The same platforms as the verify-windows job; each runner runs its own build.
+        include:
+          - { rid: win-x64, os: windows-2025 }
+          - { rid: win-arm64, os: windows-11-arm }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      RID: ${{ matrix.rid }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The major version of global.json. setup-dotnet reads global.json's rollForward: latestMajor as "any SDK" and
+      # then installs only the LTS one, so the SDK is named here.
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '11.0.x'
+      # The tag is pushed before master, so CI may not have run on this commit.
+      - name: Launcher scenarios
+        run: scripts/test-launcher.ps1
+      - name: The committed launcher is the one its source builds
+        run: scripts/check-launcher-exe.ps1
+      - name: Test
+        run: dotnet test Unilens.slnx --timeout 20m
+      - name: Package and install through the launcher
+        run: scripts/package.ps1 -Rid $env:RID
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-${{ matrix.rid }}
+          path: dist/*.zip
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+
   publish:
     name: Publish the release
-    needs: [check, build]
+    needs: [check, build, build-windows]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
@@ -123,14 +170,14 @@ jobs:
         working-directory: dist
         run: |
           set -eu
-          ls unilens-*.tar.gz > /dev/null
-          for f in unilens-*.tar.gz; do
+          ls unilens-*.tar.gz unilens-*.zip > /dev/null
+          for f in unilens-*.tar.gz unilens-*.zip; do
             case $f in
-              "unilens-$VERSION-"*.tar.gz) ;;
+              "unilens-$VERSION-"*.tar.gz | "unilens-$VERSION-win-"*.zip) ;;
               *) echo "::error::$f is not an archive of version $VERSION"; exit 1 ;;
             esac
           done
-          sha256sum unilens-*.tar.gz > SHA256SUMS
+          sha256sum unilens-*.tar.gz unilens-*.zip > SHA256SUMS
           cat SHA256SUMS
       # A tag moved while this run built would publish the archives of one commit under the tag of another.
       - name: The tag still names the commit this run built
@@ -142,7 +189,7 @@ jobs:
             exit 1
           fi
       - name: Create the release (draft, upload, publish)
-        run: gh release create "$TAG" --verify-tag --title "Unilens $VERSION" --notes-file release-notes.md dist/unilens-*.tar.gz dist/SHA256SUMS
+        run: gh release create "$TAG" --verify-tag --title "Unilens $VERSION" --notes-file release-notes.md dist/unilens-*.tar.gz dist/unilens-*.zip dist/SHA256SUMS
       # GitHub attests a release only when release immutability is on, and the attestation may take a moment.
       - name: The release is immutable and attested
         run: |
@@ -178,3 +225,26 @@ jobs:
           persist-credentials: false
       - name: The tagged launcher downloads, verifies and runs the release
         run: scripts/check-install.sh
+
+  verify-windows:
+    name: Install ${{ matrix.rid }} from the published release
+    needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: win-x64, os: windows-2025 }
+          - { rid: win-arm64, os: windows-11-arm }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tagged launcher downloads, verifies and runs the release
+        run: scripts/check-install.ps1

@@ -1,5 +1,6 @@
 using System.CommandLine;
 using Unilens.Commands;
+using Unilens.Daemon;
 
 namespace Unilens;
 
@@ -7,6 +8,7 @@ internal static class Program
 {
     private static async Task<int> Main(string[] args)
     {
+        ConsoleOutput.UseUtf8WhenRedirected();
         RootCommand root = new("Unilens: Roslyn code intelligence for Unity projects, served over MCP.");
 
         Command mcp = new("mcp", "Serve MCP over stdio for the Unity project that contains the current folder (what MCP clients start).");
@@ -18,6 +20,12 @@ internal static class Program
         daemon.Options.Add(projectOption);
         daemon.SetAction((parseResult, cancellationToken) => DaemonCommand.RunAsync(parseResult.GetRequiredValue(projectOption), cancellationToken));
         root.Subcommands.Add(daemon);
+
+        Option<string> starterProjectOption = new("--project") { Description = "The Unity project root.", Required = true };
+        Command startDaemon = new(DaemonClient.StarterCommand, "Windows: start the daemon detached and exit (what clients run).") { Hidden = true };
+        startDaemon.Options.Add(starterProjectOption);
+        startDaemon.SetAction((parseResult, cancellationToken) => StartDaemonCommand.RunAsync(parseResult.GetRequiredValue(starterProjectOption), cancellationToken));
+        root.Subcommands.Add(startDaemon);
 
         Command hook = new("hook", "Hooks for coding agents.");
         Command postToolUse = new("claude-post-tool-use", "Claude Code PostToolUse hook: reports diagnostics of an edited C# file.");

@@ -16,7 +16,11 @@ projects, about 2,800 C# files) unless they say otherwise, and are shortened whe
 - **Output** is plain text sized for an agent's context. It starts with a one-line summary; locations are
   `path:line:col  text`, with paths relative to the project root, forward slashes and 1-based lines and
   columns. Every list has a `limit` and ends with `… and N more` when it is cut.
-- **Paths in arguments** may be relative to the project root or absolute.
+- **Paths in arguments** may be relative to the project root or absolute. On Windows these spellings of
+  `C:\Users\you\GameProject\Assets\Player.cs` all work: either slash (`C:/Users/…`), any case, 8.3 short names
+  (`C:\Users\you\GAMEPR~1\…`), the `\\?\C:\…` prefix, and the paths of Git Bash (`/c/Users/…`) and WSL
+  (`/mnt/c/Users/…`). A path that starts with a single `\` lies on the project root's drive. `/C:/…` and
+  `/cygdrive/c/…` are not understood. Output paths always use forward slashes.
 - **Expected problems are answers, not errors**: an unknown or ambiguous symbol, a file outside the project or not
   there (a relative path is named with the project root it was taken from), a project that is still loading, a
   project without loaded C# (`Unilens has no C# loaded for <root>: …`, for example a fresh clone Unity has not

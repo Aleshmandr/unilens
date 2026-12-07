@@ -19,8 +19,7 @@ public static class UnityMetaFiles
                 return null;
             }
 
-            using FileStream stream = new(metaPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using StreamReader reader = new(stream);
+            using StreamReader reader = SharedFiles.OpenText(metaPath);
             for (int index = 0; index < 20 && reader.ReadLine() is { } line; index++)
             {
                 string trimmed = line.Trim();

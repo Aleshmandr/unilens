@@ -42,6 +42,7 @@ internal static class McpCommand
     /// </summary>
     internal static ProjectDiscovery DiscoverProject(string? claudeProjectDir, string currentDirectory)
     {
+        claudeProjectDir = claudeProjectDir is null ? null : PathUtilities.FromPosixDrivePath(claudeProjectDir);
         string? sessionFolder = claudeProjectDir is { Length: > 0 } && Path.IsPathFullyQualified(claudeProjectDir) && Directory.Exists(claudeProjectDir)
             ? claudeProjectDir
             : null;
@@ -102,10 +103,22 @@ internal static class McpCommand
 /// <summary>The project of <c>call</c> and <c>stop</c>: from <c>--project</c>, or else from the current folder.</summary>
 internal static class CommandProject
 {
-    /// <summary>The project root, or <c>null</c> after printing why there is none.</summary>
+    /// <summary>
+    /// The project root, or <c>null</c> after printing why there is none. A relative <paramref name="project"/> is taken
+    /// from the current folder; on Windows it may be spelled as Git Bash or WSL do (<see cref="PathUtilities.ToFullPath"/>).
+    /// </summary>
     public static string? Resolve(string? project, string hint)
     {
-        ProjectDiscovery discovery = ProjectRootLocator.Discover(Path.GetFullPath(project ?? Environment.CurrentDirectory));
+        // An empty --project is most likely an unset variable in a script; the current folder's project could be the
+        // wrong one, so it stays an error, as it was when Path.GetFullPath rejected it.
+        if (project is { Length: 0 })
+        {
+            Console.Error.WriteLine("unilens: --project is empty; give the Unity project's folder, or leave --project out to use the current folder");
+            return null;
+        }
+
+        string start = project is null ? Environment.CurrentDirectory : PathUtilities.ToFullPath(project, Environment.CurrentDirectory);
+        ProjectDiscovery discovery = ProjectRootLocator.Discover(start);
         if (discovery.Root is { } root)
         {
             return root;
@@ -161,7 +174,8 @@ internal static class CallCommand
             NetworkStream? stream = await client.ConnectOrStartAsync(timeoutSource.Token).ConfigureAwait(false);
             if (stream is null)
             {
-                Console.Error.WriteLine($"unilens: cannot start or reach the daemon for {root} (log: {client.Paths.LogFile(client.Identity.Id)})");
+                string? problem = client.Paths.FindProblem();
+                Console.Error.WriteLine($"unilens: cannot start or reach the daemon for {root} (log: {client.Paths.LogFile(client.Identity.Id)}){(problem is null ? null : ". " + problem)}");
                 return 1;
             }
 
@@ -225,9 +239,19 @@ internal static class HookCommand
         return 0;
     }
 
+    /// <summary>
+    /// Reads the hook input as UTF-8, which Claude Code sends. Not <see cref="Console.In"/>: on Windows it decodes with the
+    /// console's code page (an OEM one such as 866 or 437), which garbles a path with non-ASCII letters.
+    /// </summary>
+    internal static async Task<string> ReadInputAsync(Stream stdin, CancellationToken cancellationToken)
+    {
+        using StreamReader reader = new(stdin, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        return await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     private static async Task<string?> GetContextAsync(CancellationToken cancellationToken)
     {
-        string input = await Console.In.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+        string input = await ReadInputAsync(Console.OpenStandardInput(), cancellationToken).ConfigureAwait(false);
         using JsonDocument document = JsonDocument.Parse(input);
         if (!document.RootElement.TryGetProperty("tool_input", out JsonElement toolInput)
             || !toolInput.TryGetProperty("file_path", out JsonElement filePathElement)
@@ -237,12 +261,10 @@ internal static class HookCommand
             return null;
         }
 
-        if (!Path.IsPathRooted(filePath) && document.RootElement.TryGetProperty("cwd", out JsonElement cwd) && cwd.GetString() is { } directory)
-        {
-            filePath = Path.Combine(directory, filePath);
-        }
-
-        filePath = Path.GetFullPath(filePath);
+        string? workingDirectory = document.RootElement.TryGetProperty("cwd", out JsonElement cwd) && cwd.ValueKind == JsonValueKind.String
+            ? cwd.GetString()
+            : null;
+        filePath = ResolveEditedFile(filePath, workingDirectory);
         string? root = ProjectRootLocator.Find(filePath);
         if (root is null)
         {
@@ -291,6 +313,19 @@ internal static class HookCommand
 
         string context = "Unilens diagnostics after this edit:\n" + text;
         return context.Length <= MaxContextLength ? context : context[..MaxContextLength] + "\n… (cut; call get_diagnostics for the rest)";
+    }
+
+    /// <summary>
+    /// The full path of the file an edit names. A relative path is taken from the session's folder (the hook input's
+    /// <c>cwd</c>), or else from the current folder; on Windows either may be spelled as Git Bash or WSL do
+    /// (<see cref="PathUtilities.ToFullPath"/>).
+    /// </summary>
+    internal static string ResolveEditedFile(string filePath, string? workingDirectory)
+    {
+        string baseFolder = workingDirectory is { Length: > 0 }
+            ? PathUtilities.ToFullPath(workingDirectory, Environment.CurrentDirectory)
+            : Environment.CurrentDirectory;
+        return PathUtilities.ToFullPath(filePath, baseFolder);
     }
 }
 

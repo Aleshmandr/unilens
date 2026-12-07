@@ -1,4 +1,5 @@
 using System.Text;
+using Unilens.Tests.Infrastructure;
 using Unilens.Workspace;
 
 namespace Unilens.Tests.Workspace;
@@ -96,5 +97,58 @@ public sealed class TextFilesTests
         Assert.Same(TextFiles.Utf8NoBom, plain.Encoding);
         Assert.Equal("\n", plain.LineEnding);
         Assert.Null(plain.FinalNewline);
+    }
+
+    [Fact]
+    public void WithoutAnyLineBreakToFollowANewFileUsesLfOnEveryPlatform()
+    {
+        using TempFolder temp = TempFolder.Create();
+        string existing = Path.Combine(temp.RootPath, "OneLine.cs");
+        File.WriteAllText(existing, "class A { }");
+        Dictionary<string, string> editorConfig = new() { ["insert_final_newline"] = "true" };
+
+        TextFileFormat created = TextFiles.GetFormat(Path.Combine(temp.RootPath, "New.cs"), "class B { }", editorConfig);
+        TextFileFormat edited = TextFiles.GetFormat(existing, "class A { int x; }", editorConfig);
+
+        Assert.Equal("\n", created.LineEnding);
+        Assert.Equal("\n", edited.LineEnding);
+        Assert.Equal("class B { }\n", TextFiles.Normalize("class B { }", created));
+    }
+
+    [Fact]
+    public void WriteReplacesAFileThatAnotherProgramHasOpen()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Only Windows refuses to rename a file over one that another process has open.");
+        }
+
+        using TempFolder temp = TempFolder.Create();
+        string path = Path.Combine(temp.RootPath, "File.cs");
+        File.WriteAllText(path, "old");
+
+        // A program that reads the file and lets others write it: Windows refuses the rename over the file with access
+        // denied, so the write goes in place.
+        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            TextFiles.Write(path, "new", TextFiles.Utf8NoBom);
+        }
+
+        Assert.Equal("new", File.ReadAllText(path));
+        Assert.Equal([path], Directory.GetFiles(temp.RootPath));
+    }
+
+    [Fact]
+    public void ReadsAFileThatAnotherProgramWritesMeanwhile()
+    {
+        using TempFolder temp = TempFolder.Create();
+        string path = Path.Combine(temp.RootPath, "File.cs");
+        File.WriteAllText(path, "class A { }\n");
+
+        // Unity and IDEs may hold a file open for writing; on Windows a reader that does not share writing fails then.
+        using FileStream writer = new(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+
+        Assert.Equal("class A { }\n", TextFiles.TryRead(path)?.Text.ToString());
+        Assert.Equal("\n", TextFiles.GetFormat(path, "x", NoEditorConfig).LineEnding);
     }
 }

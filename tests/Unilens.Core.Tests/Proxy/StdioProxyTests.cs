@@ -6,6 +6,7 @@ using System.Threading.Channels;
 using Unilens.Daemon;
 using Unilens.Instances;
 using Unilens.Proxy;
+using Unilens.Tests.Infrastructure;
 
 namespace Unilens.Tests.Proxy;
 
@@ -15,10 +16,10 @@ public sealed class StdioProxyTests
     private const string Initialize = """{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}""";
     private const string Initialized = """{"jsonrpc":"2.0","method":"notifications/initialized"}""";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.Connection)]
     public async Task FailsTheRequestsOfALostDaemonOnceAndWarnsWhenAChangeMayHaveBeenWritten()
     {
-        await using ProxyHarness harness = await ProxyHarness.StartAsync();
+        await using ProxyHarness harness = await ProxyHarness.StartAsync(TestContext.Current.CancellationToken);
         FakeConnection first = await harness.InitializeAsync();
 
         await harness.SendAsync(Call(1, "rename_symbol", """{"symbol":"A","newName":"B"}"""));
@@ -53,10 +54,10 @@ public sealed class StdioProxyTests
         Assert.Equal("""{"jsonrpc":"2.0","id":4,"result":{"content":[]}}""", await harness.ReadLineAsync());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.Connection)]
     public async Task ForwardsTheReplayedInitializeAnswerWhenTheLostDaemonNeverAnswered()
     {
-        await using ProxyHarness harness = await ProxyHarness.StartAsync();
+        await using ProxyHarness harness = await ProxyHarness.StartAsync(TestContext.Current.CancellationToken);
         FakeConnection first = await harness.NextConnectionAsync();
         await harness.SendAsync(Initialize);
         Assert.Equal(Initialize, await first.ReadLineAsync());
@@ -73,10 +74,10 @@ public sealed class StdioProxyTests
         Assert.Equal("""{"jsonrpc":"2.0","id":1,"result":{}}""", await harness.ReadLineAsync());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.Connection)]
     public async Task AnswersEveryRequestSentWhileReconnectingExactlyOnce()
     {
-        await using ProxyHarness harness = await ProxyHarness.StartAsync();
+        await using ProxyHarness harness = await ProxyHarness.StartAsync(TestContext.Current.CancellationToken);
         FakeConnection first = await harness.InitializeAsync();
         Task answering = harness.AnswerEveryCallOnLaterConnectionsAsync();
 
@@ -92,19 +93,35 @@ public sealed class StdioProxyTests
 
             first.Dispose();
         }, TestContext.Current.CancellationToken);
-        for (int id = 1; id <= Count; id++)
+        // The client reads while it sends, as an MCP client does. The proxy takes no requests while it fails those of the
+        // lost daemon, and a pipe holds 4 KB on Windows: a client that read only after sending would wait for the proxy
+        // to take its requests while the proxy waited for the client to read the failures.
+        Task<Dictionary<string, int>> reading = Task.Run(async () =>
         {
-            await harness.SendAsync(Call(id, "find_symbol", """{"query":"A"}"""));
-        }
+            Dictionary<string, int> answers = [];
+            while (answers.Count < Count)
+            {
+                using JsonDocument response = JsonDocument.Parse(await harness.ReadLineAsync());
+                string id = response.RootElement.GetProperty("id").GetRawText();
+                answers[id] = answers.GetValueOrDefault(id) + 1;
+            }
 
-        await firstDaemon;
-        Dictionary<string, int> answers = [];
-        while (answers.Count < Count)
+            return answers;
+        }, TestContext.Current.CancellationToken);
+        Task sending = Task.Run(async () =>
         {
-            using JsonDocument response = JsonDocument.Parse(await harness.ReadLineAsync());
-            string id = response.RootElement.GetProperty("id").GetRawText();
-            answers[id] = answers.GetValueOrDefault(id) + 1;
-        }
+            for (int id = 1; id <= Count; id++)
+            {
+                await harness.SendAsync(Call(id, "find_symbol", """{"query":"A"}"""));
+            }
+        }, TestContext.Current.CancellationToken);
+
+        // A failed read ends the test at once with its own error: with nobody reading, a send blocks in a write to the
+        // full pipe that no token interrupts, as Windows anonymous pipes are synchronous.
+        await await Task.WhenAny(sending, reading);
+        await sending;
+        await firstDaemon;
+        Dictionary<string, int> answers = await reading;
 
         // A second answer to any of them would arrive right after the first.
         await Task.Delay(300, TestContext.Current.CancellationToken);
@@ -127,13 +144,16 @@ public sealed class StdioProxyTests
         private readonly AnonymousPipeClientStream _stdout;
         private readonly StreamReader _stdoutReader;
         private readonly CancellationTokenSource _stopping = new();
+        // The test's own: cancelled when the test runs past its timeout.
+        private readonly CancellationToken _testCancellation;
         private Task<string?>? _pendingRead;
         private Task? _acceptLoop;
         private Task<int>? _proxy;
 
-        private ProxyHarness(string folder)
+        private ProxyHarness(string folder, CancellationToken testCancellation)
         {
             _folder = folder;
+            _testCancellation = testCancellation;
             _listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
             _proxyStdin = new AnonymousPipeClientStream(PipeDirection.In, _stdin.ClientSafePipeHandle);
             _stdout = new AnonymousPipeClientStream(PipeDirection.In, _proxyStdout.ClientSafePipeHandle);
@@ -149,10 +169,10 @@ public sealed class StdioProxyTests
             }
         }
 
-        public static async Task<ProxyHarness> StartAsync()
+        public static async Task<ProxyHarness> StartAsync(CancellationToken testCancellation)
         {
             // Short: macOS limits socket paths to 104 bytes.
-            ProxyHarness harness = new(Directory.CreateTempSubdirectory("ulp-").FullName);
+            ProxyHarness harness = new(Directory.CreateTempSubdirectory("ulp-").FullName, testCancellation);
             await harness.StartCoreAsync();
             return harness;
         }
@@ -171,7 +191,8 @@ public sealed class StdioProxyTests
 
         public async Task<FakeConnection> NextConnectionAsync()
         {
-            using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+            using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(_testCancellation);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
             return await _connections.Reader.ReadAsync(timeout.Token);
         }
 
@@ -196,22 +217,27 @@ public sealed class StdioProxyTests
 
         public async Task SendAsync(string line)
         {
-            await _stdin.WriteAsync(Encoding.UTF8.GetBytes(line + "\n"));
-            await _stdin.FlushAsync();
+            await _stdin.WriteAsync(Encoding.UTF8.GetBytes(line + "\n"), _testCancellation);
+            await _stdin.FlushAsync(_testCancellation);
         }
 
         public async Task<string> ReadLineAsync()
         {
-            Task<string?> read = _pendingRead ?? _stdoutReader.ReadLineAsync();
+            // The read stays in the field until it completes: a StreamReader refuses a new read while one is in flight,
+            // so the next read, or the drain on dispose, continues one that timed out.
+            _pendingRead ??= _stdoutReader.ReadLineAsync();
+            string? line = await _pendingRead.WaitAsync(TimeSpan.FromSeconds(10), _testCancellation);
             _pendingRead = null;
-            string? line = await read.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.NotNull(line);
             return line;
         }
 
         public async ValueTask DisposeAsync()
         {
+            // The end of input stops the proxy. What it still writes is read and dropped: after a test that failed before
+            // reading every answer, the proxy may wait on a write to the full pipe and would not stop.
             _stdin.Dispose();
+            Task draining = DrainOutputAsync();
             if (_proxy is not null)
             {
                 await _proxy.WaitAsync(TimeSpan.FromSeconds(10));
@@ -225,10 +251,34 @@ public sealed class StdioProxyTests
             }
 
             _proxyStdout.Dispose();
+            // Without throwing: an exception from a disposal replaces the test's own failure, which is the one to report.
+            await Task.WhenAny(draining, Task.Delay(TimeSpan.FromSeconds(10)));
             _stdoutReader.Dispose();
             _proxyStdin.Dispose();
             _stopping.Dispose();
             Directory.Delete(_folder, recursive: true);
+        }
+
+        /// <summary>
+        /// Reads the proxy's output until it closes, starting with the read that <see cref="HasPendingOutput"/> or a
+        /// timed-out <see cref="ReadLineAsync"/> left in flight.
+        /// </summary>
+        private async Task DrainOutputAsync()
+        {
+            try
+            {
+                Task<string?> read = _pendingRead ?? _stdoutReader.ReadLineAsync();
+                _pendingRead = null;
+                while (await read is not null)
+                {
+                    read = _stdoutReader.ReadLineAsync();
+                }
+            }
+            catch (Exception exception) when (exception is IOException or InvalidOperationException or ObjectDisposedException)
+            {
+                // Only after a test that failed while reading (a read that ended in an error, or one it still runs): the
+                // test's own failure is the one to report.
+            }
         }
 
         private async Task StartCoreAsync()

@@ -347,6 +347,8 @@ EOF
     chmod 755 "$T/shim/$1/uname"
 }
 shim_uname mingw MINGW64_NT-10.0-19045 x86_64
+shim_uname msys MSYS_NT-10.0-22631 x86_64
+shim_uname cygwin CYGWIN_NT-10.0-22631 x86_64
 shim_uname freebsd FreeBSD amd64
 shim_uname darwin-x64 Darwin x86_64
 shim_uname darwin-arm64 Darwin arm64
@@ -558,6 +560,23 @@ settle() {
         wait_for 60 lock_gone || true
     fi
 }
+
+# --- No arguments ----------------------------------------------------------------------------------------------------
+
+begin 'no arguments: one usage line, exit 0, no lookup, wait or download'
+bin=$T/nowhere/unilens
+mkdir -p "$home/.unilens/bin.old"
+started=$(now)
+run L < /dev/null > "$c/usage.out" 2> "$c/usage.err"
+elapsed=$(($(now) - started))
+check 'exit 0' is "$status" 0
+check 'one usage line' is "$(wc -l < "$c/usage.out" | tr -d ' ')" 1
+check 'the usage' has "$c/usage.out" "usage: unilens <command> [arguments]; \`unilens --help\` lists the commands"
+check 'nothing on stderr' is "$(cat "$c/usage.err")" ''
+check 'at once, without the install wait' within "$elapsed" 0 3
+check 'no request' no_gets
+check 'no data folder' absent "$data"
+end
 
 # --- The MCP path and the hook (test plan 3) -------------------------------------------------------------------------
 
@@ -1175,19 +1194,69 @@ end
 
 # --- Platforms (test plan 11) ----------------------------------------------------------------------------------------
 
-begin 'platform: Windows shells and other systems have no release build and stay quiet'
-for system in mingw freebsd; do
-    lpath=$T/shim/$system:$std_path
-    run L hook claude-post-tool-use < /dev/null > "$c/$system-hook.out" 2>&1
-    check "$system: the hook is silent" is "$status:$(cat "$c/$system-hook.out")" 0:
-    mcp "$system" "$init"
-    check "$system: the stand-in says so" has "$c/$system.sum" 'there is no Unilens release build for'
-    run L launcher fetch > /dev/null 2>&1
-    check "$system: launcher fetch exits 2" is "$status" 2
-    run L launcher > "$c/$system-launcher.out" 2>&1
-    check "$system: launcher says platform none" has "$c/$system-launcher.out" 'platform: none ('
+begin 'platform: other systems have no release build and stay quiet'
+lpath=$T/shim/freebsd:$std_path
+run L hook claude-post-tool-use < /dev/null > "$c/hook.out" 2>&1
+check 'the hook is silent' is "$status:$(cat "$c/hook.out")" 0:
+mcp freebsd "$init"
+check 'the stand-in names the system' has "$c/freebsd.sum" 'there is no Unilens release build for FreeBSD amd64 yet'
+run L launcher fetch > /dev/null 2>&1
+check 'launcher fetch exits 2' is "$status" 2
+run L launcher > "$c/launcher.out" 2>&1
+check 'launcher says platform none' has "$c/launcher.out" 'platform: none ('
+check 'no request' no_gets
+check 'no data folder' absent "$data"
+end
+
+begin 'platform: Git Bash, MSYS2 and Cygwin hand every argument and the exit code to unilens.exe next to the script'
+mkdir -p "$c/plugin/bin"
+cp -R "$T/plugins/p010/.claude-plugin" "$c/plugin/"
+cp "$launcher" "$c/plugin/bin/unilens"
+chmod 755 "$c/plugin/bin/unilens"
+cat > "$c/plugin/bin/unilens.exe" << 'EOF'
+#!/bin/sh
+printf 'unilens.exe\n'
+for argument in "$@"; do
+    printf '<%s>\n' "$argument"
 done
-check 'MINGW is named' has "$c/mingw.sum" 'no Unilens release build for MINGW64_NT-10.0-19045 x86_64 yet'
+exit 3
+EOF
+chmod 755 "$c/plugin/bin/unilens.exe"
+plugin=$c/plugin
+printf 'unilens.exe\n<version>\n<{"name": "a b", "q": "x\\"y"}>\n<>\n<--project>\n</c/Users/x y>\n' > "$c/expected"
+for system in mingw msys cygwin; do
+    lpath=$T/shim/$system:$std_path
+    run L version '{"name": "a b", "q": "x\"y"}' '' --project '/c/Users/x y' < /dev/null > "$c/$system.out" 2> "$c/$system.err"
+    check "$system: the exit code of unilens.exe" is "$status" 3
+    check "$system: every argument as given" cmp -s "$c/expected" "$c/$system.out"
+    check "$system: nothing on stderr" is "$(cat "$c/$system.err")" ''
+    run L < /dev/null > "$c/$system-usage.out" 2>&1
+    check "$system: no arguments still give the usage" is "$status:$(cut -c 1-14 "$c/$system-usage.out")" '0:usage: unilens'
+done
+relative() (
+    cd "$c/plugin/bin" && env -i PATH="$T/shim/mingw:$std_path" "$shell" unilens relative
+)
+run relative < /dev/null > "$c/relative.out" 2>&1
+check 'started as a relative path too' is "$status:$(cat "$c/relative.out")" "3:unilens.exe
+<relative>"
+# A Windows path separates its folders with backslashes: here a file named 'a\b\unilens' beside a folder named 'a\b'.
+mkdir -p "$c/a\\b"
+cp "$c/plugin/bin/unilens" "$c/a\\b\\unilens"
+cp "$c/plugin/bin/unilens.exe" "$c/a\\b/unilens.exe"
+run env -i PATH="$T/shim/mingw:$std_path" "$shell" "$c/a\\b\\unilens" backslashes < /dev/null > "$c/backslashes.out" 2>&1
+check 'started by a path with backslashes' is "$status:$(cat "$c/backslashes.out")" "3:unilens.exe
+<backslashes>"
+# bash, unlike dash, also looks for a script operand on PATH, and then leaves $0 the bare name.
+searched() (
+    cd "$c" && env -i PATH="$c/plugin/bin:$T/shim/mingw:$std_path" "$shell" unilens searched
+)
+# The expansion is for the shell under test, not for this script.
+# shellcheck disable=SC2016
+if "$shell" -c '[ -n "${BASH_VERSION:-}" ]' 2> /dev/null; then
+    run searched < /dev/null > "$c/searched.out" 2>&1
+    check 'started as a script that the shell found on PATH' is "$status:$(cat "$c/searched.out")" "3:unilens.exe
+<searched>"
+fi
 check 'no request' no_gets
 check 'no data folder' absent "$data"
 end

@@ -122,10 +122,14 @@ claude plugin marketplace add $slug
 claude plugin install unilens@unilens --scope user
 \`\`\`
 
-Check that an archive is the one this release published:
+The Windows builds are not signed: Windows does not run them while Smart App Control is on.
+
+Check that an archive is the one this release published: \`unilens-$version-<platform>.tar.gz\` for macOS and Linux,
+\`unilens-$version-<platform>.zip\` for Windows (\`win-x64\` or \`win-arm64\`):
 
 \`\`\`sh
 gh release verify-asset v$version unilens-$version-<platform>.tar.gz -R $slug
+gh release verify-asset v$version unilens-$version-<platform>.zip -R $slug
 \`\`\`
 EOF
     } > "$notes"

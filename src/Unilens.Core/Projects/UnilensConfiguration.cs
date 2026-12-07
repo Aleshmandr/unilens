@@ -43,9 +43,9 @@ public sealed record UnilensConfiguration
         string json;
         try
         {
-            json = File.ReadAllText(path);
+            json = SharedFiles.ReadAllText(path);
         }
-        catch (IOException exception)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             return Default with { SourcePath = path, Warnings = [$"{FileName}: cannot read: {exception.Message}"] };
         }

@@ -84,7 +84,7 @@ public sealed class WorktreeSessionTests : IDisposable
     public async Task RefusesAWriteThroughALinkIntoTheMainCheckout()
     {
         _fixture.Main.WriteText("Assets/Linked/Linked.cs", "namespace Game { public class Linked { } }");
-        Directory.CreateSymbolicLink(_fixture.GetPath("Assets/Linked"), _fixture.Main.GetPath("Assets/Linked"));
+        FileLinks.CreateDirectoryLink(_fixture.GetPath("Assets/Linked"), _fixture.Main.GetPath("Assets/Linked"));
         ProjectSession session = await _fixture.LoadAsync();
 
         ApplyChangesResult result = await ChangeTextAsync(session, _fixture.GetPath("Assets/Linked/Linked.cs"), "namespace Game { public class Changed { } }");
@@ -161,20 +161,21 @@ public sealed class WorktreeSessionTests : IDisposable
         Assert.All(FixtureProject.GetProject(solution, "Game.Core").Documents, d => Assert.StartsWith(_fixture.WorktreeRoot, d.FilePath, StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.Watcher)]
     public async Task TheWatcherFollowsTheDonorsProjectFiles()
     {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         ProjectSession session = await _fixture.LoadAsync(watchFiles: true);
         // The first sync settles the check of the donor's files that the load queued.
-        await session.GetSynchronizedSolutionAsync(null, Token);
+        await session.GetSynchronizedSolutionAsync(null, cancellationToken);
         AddDefine(_fixture.Main.GetPath("Game.Core.csproj"), "WATCHED_FLAG");
 
         DateTime deadline = DateTime.UtcNow.AddSeconds(20);
         Solution solution = session.CurrentSolution;
         while (!GetDefines(solution, "Game.Core").Contains("WATCHED_FLAG") && DateTime.UtcNow < deadline)
         {
-            await Task.Delay(100, Token);
-            solution = await session.GetSynchronizedSolutionAsync(null, Token);
+            await Task.Delay(100, cancellationToken);
+            solution = await session.GetSynchronizedSolutionAsync(null, cancellationToken);
         }
 
         Assert.Contains("WATCHED_FLAG", GetDefines(solution, "Game.Core"));

@@ -243,8 +243,9 @@ Step 2, on 2026-12-07, on build 22624.1755 with the desktop app 6.28899.6 (Claud
 Unilens is a self-contained `win-x64` publish of the branch with decision 2's first commit (.NET 10.0.15); the probe
 runs on .NET Framework 4.8.1 and starts processes only with `CreateProcess`. Tags as in the first round, and:
 
-- **CC 2.1.337**: the CLI. It is not signed in, so a CLI "session" here is `claude mcp list`, which starts every
-  server, connects it (`server/discover`, or `initialize` for a server that answers that with an error) and stops it;
+- **CC 2.1.337**: the CLI. It was not signed in at first, so a CLI "session" in A and C is `claude mcp list`, which
+  starts every server, connects it (`server/discover`, or `initialize` for a server that answers that with an error)
+  and stops it. The owner signed it in later that day for B's sessions with a model;
 - **outside**: Windows Terminal, opened by a `.cmd` that `explorer.exe` hands to an Explorer outside the container
   (started through COM): not in a job, and it does not see the container's files. Like WMI in the first round, a test
   device only.
@@ -266,12 +267,13 @@ runs on .NET Framework 4.8.1 and starts processes only with `CreateProcess`. Tag
   used as a marketplace does): the `.exe` cannot be replaced (in use) or deleted (access denied), but it and its folder
   can be renamed. `git checkout` of a commit that changes a running `.exe` (Git for Windows 2.43) printed `error: unable
   to unlink old 'probe2.exe': Invalid argument`, exited 0, moved `HEAD` and left the old file, shown as modified.
-  [22624 · Fx 4.8.1 · inside] So a `git pull` in such a clone while a session runs moves `HEAD` but keeps the old
-  launcher, with one error line and exit code 0; the old file stays after the session ends, shown as modified, until it
-  is restored (`git checkout -- plugin/bin/unilens.exe`). Claude Code's own update cannot replace that plugin version
-  either (confirmed in its troubleshooting page).
+  [22624 · Fx 4.8.1 · inside] A `git pull` in such a clone while a session runs does worse: it prints `error: unable
+  to unlink old 'plugin/bin/unilens.exe'`, exits 1 and leaves `HEAD` where it was, with the other files already
+  updated, and later pulls refuse to run. To recover, close the sessions and run `git reset --hard '@{u}'` (it discards
+  local changes). [22624 · Git for Windows · inside] `scripts/install.ps1` says so. Claude Code's own update cannot
+  replace that plugin version either (confirmed in its troubleshooting page).
 
-### B: how long a daemon lives: partly done
+### B: how long a daemon lives: mostly done
 
 - Where a daemon lands: in the desktop app a server runs in Claude Code's job 0x3C00, a starter it creates in the
   session's job (0x800), and a daemon the starter creates with `CREATE_BREAKAWAY_FROM_JOB` in the app-wide job (0),
@@ -283,10 +285,34 @@ runs on .NET Framework 4.8.1 and starts processes only with `CreateProcess`. Tag
   daemons. [22624 · Fx 4.8.1 and .NET 10.0.15 · CC 2.1.330 · inside]
 - Archiving was measured in the first round (daemons in the app-wide job lived); it was not repeated, since the app
   lets a session start another one only on the user's words.
-- Not done yet: a normal close, quitting the app, an app update, VS Code's terminal, an idle hidden session over
-  hours, and CLI sessions with a model. The desktop session is left running with two daemons in the app-wide job, each
-  writing a heartbeat every second, for those cases. Also still running: the Unilens daemon started outside in C, which
-  serves that session (socket in `%USERPROFILE%\.unilens\unilens`), and two probe daemons the CLI started;
+- The same hidden session, idle for 7.5 hours (03:37 to 11:04), still ran, with its servers and daemons, until the app
+  updated. [22624 · Fx 4.8.1 · CC 2.1.330 · inside]
+- An app update (6.28899.6 to 18.35363.2, Claude Code 2.1.330 to 2.1.335, installed by the app on its own at 11:04)
+  ends the daemons in the app-wide job. The app closed its sessions at 11:04:19: the servers read the end of stdin,
+  and the Unilens proxy behind a waiting launcher exited 0. The two daemons lived on, alone in the job, and wrote their
+  last heartbeat at 11:04:51. The update began to service the package at 11:04:53, and the new app started at
+  11:04:55. [22624 · Fx 4.8.1 · CC 2.1.330 · inside] The Unilens daemon started outside in C served that session from
+  03:54 until the update closed it, then stopped on its 30-minute idle timeout. [22624 · .NET 10.0.15 · outside]
+- CLI sessions with a model (signed in; `claude -p` with Haiku, Windows Terminal), twice: the session called a tool of
+  each server and wrote a file. The two Unilens servers (`a-wait`, the launcher that waits, and `c-direct`) answered;
+  `a-handoff` failed again and went into the 15-minute skip. The probe daemons it started (starter and daemon in no
+  job, outside) lived on after the session ended and its window closed. The exec-form hook as in A: the result of the
+  hook's own program reached the model; the result of the program that the exiting launcher started did not.
+  [22624 · Fx 4.8.1 · CC 2.1.337 · outside]
+- Sharing, with a model. The first CLI session started the project's Unilens daemon (no job, outside); `unilens call`
+  from the desktop app's PowerShell tool (inside) reached it in 0.4 s and started no other. Then a daemon started from
+  inside (`unilens call`, in this desktop session's job) served the second CLI session's two Unilens servers: the
+  instance file kept its pid and no second daemon started. [22624 · .NET 10.0.15 · CC 2.1.337 · inside and outside]
+- `unilens call` run from the PowerShell tool with its output captured returned only after 33 minutes, when the daemon
+  it started stopped on its idle timeout: the daemon holds the inherited pipe (first round, experiment 3; decision 2's
+  starter removes that).
+  [22624 · .NET 10.0.15 · inside]
+- The probe's `seesContainerOnlyFile` stopped telling inside from outside at 03:57: the test run outside created the
+  same file outside the container. The write check under `%LOCALAPPDATA%` still tells them apart, and the new app
+  version still sends such writes from inside to `LocalCache` (checked at 12:24).
+- Not done yet: a normal close, quitting the app, and VS Code's terminal. For quitting, two probe daemons started from
+  this session's PowerShell tool run in the app-wide job (0x0), each writing a heartbeat every second. Also still
+  running outside: the probe daemons of `claude mcp list` and of the two CLI sessions, three pairs.
   `%USERPROFILE%\.unilens` is removed once they stop.
 
 ### C: AF_UNIX across the container's boundary: passes
@@ -336,7 +362,7 @@ The owner's answers of 2026-12-07.
      the build (an explicit handle list) and exits. If it does not, the `.exe` runs for the whole session from
      `CLAUDE_PLUGIN_ROOT`, where a running file blocks Claude Code from replacing that plugin version and blocks
      `git pull` in a clone used as a marketplace; describe that. Result: it does not, in the desktop app or the CLI, and
-     not for the hook either; `git pull` is not blocked but leaves the old launcher in place. The costs are under the
+     not for the hook either; `git pull` then stops halfway at the running launcher. The costs are under the
      second round, experiment A.
    - Arm64: an AnyCPU .NET Framework exe can run as emulated x64 on Windows on Arm. Choose the build with
      `IsWow64Process2`, not `OSArchitecture` or `PROCESSOR_ARCHITECTURE`.
@@ -354,14 +380,29 @@ The owner's answers of 2026-12-07.
      An older version ignores `args` and runs `command` alone in a shell, so the launcher starts with no arguments
      after every edit. With no arguments both launchers print one usage line and exit 0, with no lookup, wait or
      download. The README and architecture.md state the new minimum.
-   - Two parts of the first report's proposal that this answer did not name; to confirm with the owner:
-     - In Claude's Bash tool, `unilens` runs the `sh` launcher even with `unilens.exe` beside it (an exact name wins,
-       measured). Under MINGW, MSYS and Cygwin the `sh` launcher hands over to `unilens.exe` in its own folder with the
-       same arguments; JSON arrived intact through Git Bash (measured).
-     - In Claude's PowerShell tool, `unilens` resolves to `unilens.exe`, and Windows PowerShell 5.1 drops the embedded
-       quotes of a JSON argument (measured). `unilens call` on Windows takes its JSON from the raw command line
-       (`GetCommandLineW`) before it parses its arguments, and the launcher passes its command line on verbatim.
-       `Environment.CommandLine` does not serve: .NET rebuilds it from the parsed arguments (likely).
+   - The hand-over under MINGW (the owner's answer of 2026-12-07, part of step 8). In Claude's Bash tool, `unilens`
+     runs the `sh` launcher even with `unilens.exe` beside it (an exact name wins, measured). A narrow branch at the
+     start of the `sh` launcher: when `uname -s` gives `MINGW*`, `MSYS*` or `CYGWIN*`, it runs
+     `exec "<launcher's folder>/unilens.exe" "$@"`. Nothing else in the `sh` launcher changes.
+     - Check that MSYS's argument conversion leaves a JSON argument intact (it arrived intact through Git Bash,
+       measured with a probe) and that `--project /c/...` arrives as a path. If it breaks either, set
+       `MSYS2_ARG_CONV_EXCL` for this `exec` only.
+     - `shellcheck` and `scripts/test-launcher.sh` pass on macOS and Linux; the launcher tests gain the case "no
+       arguments" (above).
+   - No `GetCommandLineW` (the owner's answer of 2026-12-07). In Claude's PowerShell tool, `unilens` resolves to
+     `unilens.exe`, and Windows PowerShell 5.1 drops the embedded quotes of a JSON argument (measured). `call` is a
+     debugging helper: on Windows the skill sends Claude to the Bash tool, where Git Bash passes the JSON whole. If
+     PowerShell is needed later, that is a separate proposal, for example an option `--arguments-file <path>` read as
+     UTF-8; not stdin (Windows PowerShell 5.1 pipes ASCII into a native program) and not `@file` (System.CommandLine
+     splits such a file at spaces and drops its quotes).
+   - Done (step 8): `plugin/bin/unilens.exe` from `src/Unilens.Launcher` (.NET Framework 4.8, compiler pinned by the
+     `Microsoft.Net.Compilers.Toolset` package so that the bytes do not follow the SDK), the extensionless command in
+     `.mcp.json` and `hooks.json`, the MINGW hand-over, the usage line with no arguments, and the CI checks. The CLI
+     2.1.337 started `plugin\bin\unilens.exe` for the server and for the exec-form hook; the server connected in 3323
+     ms, and the hook took 1348 ms and brought the diagnostics. [22624 · Fx 4.8.1 and .NET 10.0.15 · CC 2.1.337 ·
+     inside] The desktop app's 2.1.335 resolved it too. The documentation states 2.1.301 on Windows, from the reports.
+     Windows PowerShell 5.1 sends a UTF-8 byte order mark into a child's stdin when the console code page is 65001;
+     MCP clients do not, and `scripts/test-launcher.ps1` drops it.
 2. **`__start-daemon`, on Windows only** (macOS and Linux have `setsid`). The client starts a short-lived starter,
    which starts the daemon through `CreateProcessW` with no inherited handles, `DETACHED_PROCESS`,
    `CREATE_NEW_PROCESS_GROUP` and `CREATE_BREAKAWAY_FROM_JOB`, retried without the last where the job forbids it. The
@@ -375,6 +416,12 @@ The owner's answers of 2026-12-07.
    - The proxy keeps connecting before it reads stdin; no change "for every platform". If Windows still needs the
      proxy to read stdin at once after the short starter, that is a separate change with tests of the fallback server
      and of reconnection.
+   - Done (step 5): the starter waits 300 ms and exits with the daemon's code (0, 1, 2) or with 3 while it runs; on 3
+     the client follows the daemon through a handle it finds as the starter's child, and when that child is already
+     gone, the lock decides between 0 and 1. A daemon that stops marks its instance file `"stopping": true` before
+     it closes its socket, which deletes the socket file, so no client takes it for an orphan (a race the review
+     found). A cold `call` for a project path with spaces and Cyrillic letters, with such an `UNILENS_HOME`, answered
+     in 1950 ms, and the daemon's parent had exited. [22624 · .NET 11.0.0 · inside] The proxy still connects first.
 3. **The desktop app and the CLI.** Both must work. The owner works in the desktop app; for these checks he installed
    the CLI 2.1.337 and signs in to it himself.
    - A CLI session and a desktop session on one project share one daemon, whichever started it.
@@ -384,26 +431,44 @@ The owner's answers of 2026-12-07.
      `IsProcessInJob` and whether it lives: the session archived, closed normally, the app quit, the app updated, and
      a hidden session idle for 15 minutes or more (one build of the app closed such sessions;
      [anthropics/claude-code#68625](https://github.com/anthropics/claude-code/issues/68625)). Check the CLI from
-     Windows Terminal and from the terminal of VS Code.
+     Windows Terminal and from the terminal of VS Code. Results so far (second round, experiment B): a desktop
+     daemon lives in the app-wide job through archiving and 7.5 idle hours, and an app update ends it; a CLI daemon
+     lives on after its session and terminal; a CLI session and a desktop client share one daemon either way.
    - Never leave the container or the job through WMI or the Task Scheduler.
    - Redo the `DESKTOP_APP_POLICY` experiment (D): 0x01 on the starter, and check the daemon, its child. Result: the
      daemon stays in the container (second round, experiment D).
 4. **AF_UNIX or named pipes: the decisive experiment C first.** A socket in `%USERPROFILE%\.unilens`, a daemon started
    from the desktop app and a client from a terminal, and the reverse. Result: it passed both ways (second round,
    experiment C), so AF_UNIX stays.
-   - If it passes, AF_UNIX stays, and on Windows only the default socket folder changes, to `%USERPROFILE%\.unilens`.
-     The path is then 49 bytes plus the profile folder's name, so it fits the 107-byte limit while that name is at
-     most 58 bytes of UTF-8 (106 bytes passed in experiment 4). Open: whether the socket folder then follows
-     `UNILENS_HOME`. If it does not, every check with its own `UNILENS_HOME` puts its socket into the real
-     `%USERPROFILE%\.unilens`; if it does, a long `UNILENS_HOME` needs a check of the limit.
+   - If it passes, AF_UNIX stays, and on Windows only the default socket folder changes. It follows the state root
+     (the owner's answer of 2026-12-07): `<state root>\sockets`, that is `%USERPROFILE%\.unilens\sockets` or
+     `%UNILENS_HOME%\sockets`. `TMP` and `TEMP` no longer place sockets on Windows. macOS and Linux do not change.
+     - The socket's name keeps its formula, `<id>-<home key>.sock`, so the code stays shared. With the default root
+       the path is 57 bytes plus the profile folder's name, so it fits the 107-byte limit while that name is at most
+       50 bytes of UTF-8 (106 bytes passed in experiment 4).
+     - When the path is longer than 107 bytes of UTF-8, the daemon logs why and names `UNILENS_HOME`, and the client
+       shows that reason.
+     - The check of the folder on Windows: its owner is the current user, and it is no reparse point.
+     - Unilens warns when `UNILENS_HOME` is under `AppData`: in the desktop app that breaks both the sockets and the
+       instance files (the rules below).
    - If it fails, named pipes: with an explicit `PipeSecurity` for the user's SID (`PipeOptions.CurrentUserOnly`
      compares the owner of the token, which for an elevated token is Administrators, so elevated and normal sessions
      would not connect), with a random part of the name taken from the instance file, without `File.Exists` in the four
      checks that a daemon lives, and with tests of an elevated client against a normal daemon and the reverse.
+   - Done (step 5): `<state root>\sockets`, made by the daemon with the user as its owner (an elevated token would
+     make Administrators the owner); it is refused as a reparse point or with another owner than the user or the
+     token's default owner. The home key uses the normal form of the state root, so every spelling of `UNILENS_HOME`
+     names one socket. A socket path over 107 bytes ends the daemon with the reason, and a state root under
+     `AppData` draws a warning; `call`, `status`, the proxy and its fallback `workspace_status` show both.
 5. **No `stop --force`.** With AF_UNIX the existing orphan rule (architecture.md, "A daemon that cannot be reached")
    holds on Windows too, with `Process.Kill` instead of SIGTERM, after checking that the pid is still the same process
    (its start time and path). A hung daemon is outside this work. A daemon that answered a stop and is finishing is
    never killed.
+   - Done (step 5): one handle opened with terminate, query and synchronize rights; the process must not have exited,
+     must have been created no later than 2 seconds after the instance file's start time, and must run `unilens` or
+     the client's own executable; then `TerminateProcess` on it alone and a wait of up to 5 seconds. A daemon whose
+     instance file says `stopping` is left alone. Ending an orphan whose socket file was deleted took 184 ms.
+     [22624 · .NET 11.0.0 · inside]
 6. **Install from source: a fixed path, `%USERPROFILE%\.unilens\bin\unilens.exe`.** `scripts/install.ps1` runs
    `unilens stop --all`, then renames `bin` to `bin.old`; if the rename fails, it asks the user to close the sessions.
    No versioned folders: a proxy left in the old folder starts a daemon of its own version again, and new clients
@@ -413,10 +478,17 @@ The owner's answers of 2026-12-07.
    likely still fails while a process holds the folder or a file in it without delete sharing, such as a working
    directory inside it. To measure in step 9, and to settle with the owner how `install.ps1` then finds running
    sessions.
+   - Done (step 9): the rename of the install folder fails while a self-contained `unilens.exe` runs from it (unlike
+     the .NET Framework exe of experiment A, the .NET runtime keeps its files open), while a process has its working
+     directory in it, and while a file in it is open, even with `FILE_SHARE_DELETE`. [22624 · .NET 10.0.15 · inside]
+     So `install.ps1` finds running sessions by the failed rename (5 tries), names the processes and exits with 1
+     without changing anything. During those tries a connected proxy had already restarted a daemon from `bin` after
+     `stop --all`, and both were named.
 7. **Releases.** 0.1.0 is released from `master` for macOS and Linux. Windows starts with 0.2.0.
 8. **No signing.** No paid certificate, no empty signing step in `release.yml`, no application to SignPath now. The
    README says that the Windows builds are not signed and do not run while Smart App Control is on. SignPath
-   Foundation may be revisited after the first Windows release.
+   Foundation may be revisited after the first Windows release. Done: no signing step; the README, the plugin README,
+   `install.ps1` (which also detects Smart App Control) and the release notes say so.
 9. **The branch `windows`.** The owner checks macOS himself, in a separate copy.
 10. **No .NET 10 runtime on this machine.** .NET 11 inherits handles as .NET 10 does, so it hides no bug. Experiments
     run on a self-contained `win-x64` publish, which carries .NET 10 as users get it.
@@ -426,16 +498,26 @@ The owner's answers of 2026-12-07.
     Result (second round): outside, no proxy test failed, each passed alone, and
     `AnswersEveryRequestSentWhileReconnectingExactlyOnce` alone hung in 4 of 8 runs outside and 5 of 8 inside; the full
     run outside still hung on two unnamed tests.
+    Done (step 3): the cause is confirmed. The test wrote 300 requests before it read any answer, which no MCP client
+    does; at the stall the proxy's stdout pipe held 4103 bytes of a 4096-byte buffer and its stdin pipe was full,
+    while the proxy held its connection and output locks to write the failures of the lost daemon's requests. It went
+    on 15 to 16 ms after the output was read. The test now reads while it sends; `StdioProxy` is unchanged. Before
+    the fix that test alone hung in 9 of 10 runs and 2 of 3 full runs aborted; after it, full runs gave 607 passed,
+    1 failed (`KeepsSocketPathsShortAndPrivate`, fixed since in step 5), 2 skipped and none hung, and the test alone
+    passed 10 of 10. [22624 · .NET 11.0.0 · inside] Tests that can hang carry xunit timeouts (60 seconds for
+    connections, 5 minutes for watchers), and the Windows legs run `dotnet test --timeout 20m`.
 
 ## The container and processes on Windows: rules
 
-These rules go into [architecture.md](architecture.md) with the daemon on Windows (step 5).
+These rules go into [architecture.md](architecture.md) with the daemon on Windows (step 5). Done: "The daemon on
+Windows" there, with the last rule below, found in step 5.
 
 - **A process does not outlive its session.** The app puts the processes of a desktop session in that session's job;
   only the commands of the Bash tool, and what they start, run in the app-wide job. The app ends the session's job
   when the session is archived (measured). A normal close was not tried, and the app may also close a hidden session
   that has been idle (experiment B). The daemon leaves the session's job with `CREATE_BREAKAWAY_FROM_JOB` (without it
-  where the job forbids it) and then lives in the app-wide job; how long that job lives is experiment B's question.
+  where the job forbids it) and then lives in the app-wide job, which outlives archived and idle sessions and ends
+  when the app updates (experiment B); quitting the app is not measured yet.
 - **Nothing shared lives under `AppData`.** New files written there from inside the app go to the package's
   `LocalCache` and are invisible outside, so the state root, the socket folder and downloads that both the desktop app
   and a terminal use are outside `%LOCALAPPDATA%` and `%APPDATA%`. Whether reads of files that exist outside see the
@@ -447,6 +529,11 @@ These rules go into [architecture.md](architecture.md) with the daemon on Window
 - **Claude Code ends a stdio server's tree** about 400 ms after closing its stdin, direct children included even when
   they left its job. A process that must outlive the server is started by a starter that has already exited by then.
 - **A child of a server leaves the server's job** (silent breakaway) but stays in the session's job.
+- **Windows PowerShell 5.1 `Start-Process -Wait`** puts the program in a job of its own that forbids breakaway and
+  waits for every process in it, so a `unilens call` that starts a daemon returns only when the daemon exits (here,
+  after a `unilens stop`), and that daemon lives no longer than the caller's session. Scripts use
+  `-PassThru` and `WaitForExit()` (read `$p.Handle` first, so that `ExitCode` is kept). [22624 · .NET 10.0.15 ·
+  inside]
 
 ## Experiments before building (step 2)
 
@@ -459,8 +546,7 @@ ran inside the desktop app or in a terminal (and which). Use the self-contained 
 isolation rules above. Stop and report the results before building anything.
 
 Status after the second round: A and D are done, and C apart from removing `%USERPROFILE%\.unilens`; B lacks a
-normal close, quitting and updating the app, VS Code's terminal, an idle hidden session over hours, and CLI sessions
-with a model (the CLI is not signed in).
+normal close, quitting the app and VS Code's terminal.
 
 - **A. The launcher hands over its stdio and exits** (decision 1). A .NET Framework exe, started as a plugin's MCP
   server as `plugin/bin/unilens.exe` will be, starts the build with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` holding its
@@ -489,6 +575,13 @@ with a model (the CLI is not signed in).
 From the audit; line numbers are as of commit `061e251`, and still hold at `3db8bf9`. A finding marked measured here
 repeats one above, which carries its tag.
 
+Done: steps 3 to 9 address every item below as it proposes, unless the item says otherwise; results measured while
+doing so are added to their items, and what is left is under Open items. Changes from the proposals: no watcher holds
+`Library/ScriptAssemblies` on Windows (Files, locks and encodings); MSYS paths are converted whether or not the
+result exists, and subst and mapped drives are kept as given (Paths); the zip is unpacked with `ZipArchive`, not
+`tar.exe`; the worker runs from a copy of the launcher in the data folder, so the download does not keep
+`CLAUDE_PLUGIN_ROOT` in use.
+
 ### Plugin entry points
 
 - `plugin/.mcp.json` starts `/bin/sh` with the launcher. Native Windows has no such program, so the server fails
@@ -499,9 +592,9 @@ repeats one above, which carries its tag.
   (likely). `tool_input.file_path` arrives with backslashes (measured).
 - In Claude's Bash tool, `unilens` runs the `sh` launcher (measured), which finds no platform and exits with 127.
   The skill's fallback `sh "${CLAUDE_PLUGIN_ROOT}/bin/unilens"` runs the same launcher. See decision 1 (the hand-over
-  under MINGW, to confirm).
+  under MINGW).
 - In Claude's PowerShell tool, Windows PowerShell 5.1 drops the embedded quotes of a JSON argument to an `.exe`
-  (measured with a probe). See decision 1 (`GetCommandLineW`, to confirm).
+  (measured with a probe). Decision 1: the skill sends Claude to the Bash tool on Windows, and `call` stays as it is.
 
 ### The launcher (`plugin/bin/unilens`)
 
@@ -585,6 +678,14 @@ Further:
     (likely).
   - Checked with Unity open on a copy of a project: saving scripts, scenes and prefabs while Unilens scans, and changing
     the version of a package that ships an analyzer or a source generator.
+  - Done (step 6): analyzers load from bytes on Windows (by path elsewhere), metadata and XML documentation are read
+    whole through the shared readers, and on Windows no watcher holds `Library/ScriptAssemblies`: the recursive watcher
+    of `Library` keeps only its events. With the classic delete (no POSIX semantics), a watcher on a folder and a
+    busy thread pool, creating the folder again failed for the whole 10 seconds the pool stayed busy, in 3 of 3 runs.
+    A watched folder can be deleted and created again, but its watcher then stops for good, so it is watched anew.
+    Deleting a folder raises Changed for its parent. A read that shares nothing cannot detect a mapped image; a scan
+    of mapped files or an open for writing or deletion can. [22624 · .NET 11.0.0 · inside] The check with Unity open
+    is still to do.
 - **Readers that block saves.** `File.ReadAllText`, `ReadAllBytes` and `ReadLines` do not allow deletion. Unity, IDEs
   and git save by writing a temporary file and renaming it over the original, which Windows refuses while Unilens
   reads it. Scenes and prefabs are read in parallel, so a save in Unity can collide with a scan (likely). Affected:
@@ -593,12 +694,19 @@ Further:
   `WorktreeProjectFiles.cs`, `UnityProjectLoader.cs`, `UnilensConfiguration.cs` and `DaemonInstance.cs`. Several
   readers already pass `FileShare.ReadWrite | FileShare.Delete` (`UnityMetaFiles.cs`, `UnityAssemblyRules.cs`,
   `AssetContentScanner.cs`, `WorktreeProjectFiles.cs`, `ProjectFileReaders.cs`). Use one shared helper for all.
+  Done: `Unilens.SharedFiles`. The premise needed a correction: with a reader that shares `ReadWrite | Delete`,
+  deleting the file, moving it aside, writing it in place, `ReplaceFile` and a rename with POSIX semantics over it
+  succeed, and without delete sharing each fails with a sharing violation; `MoveFileEx` with `REPLACE_EXISTING` over
+  an open file fails whatever the reader shares. [22624 · .NET 11.0.0 · inside] So readers also keep a file open no
+  longer than one read. Which of these Unity uses to save is not known (Open items).
 - **Atomic writes** (`src/Unilens.Core/Workspace/TextFiles.cs:268`): the Windows fallback to a rewrite in place catches
   `IOException` only. Replacing a file that another program holds open usually fails with access denied, which .NET
   reports as `UnauthorizedAccessException`, so the rename or format fails (likely). Add it to the `when` filter. The
   temporary file is already removed in `finally`.
 - **Watched folders stay locked.** File watchers hold the folders they watch, so a worktree cannot be removed while its
-  daemon runs (likely). Document it, and make stopping easy.
+  daemon runs (likely). Document it, and make stopping easy. Done: renaming or moving the project folder, or any
+  folder above it, is refused while a daemon runs; deleting works. [22624 · .NET 11.0.0 · inside] The README and
+  unity.md say to run `unilens stop` first.
 - **Directory change events** (`src/Unilens.Core/Workspace/ProjectFileWatcher.cs`, `ProjectSession.Sync.cs`): on
   Windows a file created or deleted in a folder also raises Changed for the folder, which triggers a recursive rescan
   of it on every save (likely). Ignore Changed on folders, or rescan only for `.asmdef`/`.asmref` changes.
@@ -640,9 +748,9 @@ Further:
   Unilens uses none of what Windows lacks (`SCM_RIGHTS`, autobind, `socketpair`).
 - The socket folder is `%TEMP%\unilens` (`DaemonInstance.cs` `DefaultSocketDirectory`), under `AppData`, where sockets
   failed inside the desktop app (measured, 22624). It is created without an ACL, and `CheckSocketDirectory` returns
-  true on Windows without any check (confirmed). See decision 4: the default moves to `%USERPROFILE%\.unilens` if
-  experiment C passes; then check that the folder's owner is the current user and that it is no reparse point, or
-  create it with an ACL for the current user only.
+  true on Windows without any check (confirmed). Decision 4: on Windows the folder becomes `<state root>\sockets`,
+  checked for its owner (the current user) and for a reparse point, with a clear reason when a path is over 107
+  bytes.
 
 ### Scripts, CI and releases
 
@@ -667,7 +775,9 @@ Further:
 - `scripts/test-launcher.sh` stays a macOS and Linux test; the Windows launcher needs its own test with the same
   cases.
 - `dotnet publish src/Unilens -c Release -r win-x64 --self-contained` builds on macOS (239 files, 101 MB) and here (243
-  files, 101 MB) [22624 · SDK 11.0.100 · inside]. `win-arm64` has not been built yet.
+  files, 101 MB) [22624 · SDK 11.0.100 · inside]. `win-arm64` has not been built yet. Done (step 7): with the
+  analyzers, a `win-x64` build has 245 files, 101 MB, 42 MB zipped; `win-arm64`, built on x64, 245 files, 110 MB,
+  41 MB zipped, never run. [22624 · .NET 10.0.15 · inside]
 
 ### Tests
 
@@ -683,34 +793,108 @@ Further:
 - `scripts/check-install.sh` covers the daemon start, `call` and `stop --all` end to end, through the launcher from a
   release archive, in every CI leg, release build and verify job; its Windows version brings that for free. The hook,
   `status`, and `mcp` inside a project have no end-to-end test; a Windows smoke test should add them.
+- Done (steps 3 and 5): tests that link to a folder by an absolute path make a junction when a link cannot be made,
+  and `PathUtilitiesTests.ResolvesSymbolicLinksAlongAPath` is skipped there with the reason; the socket folder test
+  follows decision 4; `DaemonClientTests` has Windows tests of the starter and the orphan rule, with `ping.exe` in
+  place of `sleep`. `scripts/check-install.ps1` adds `status`, `mcp` and the hook on a broken edit and its fix.
 
 ## Order of work
 
 1. The branch `windows` and this file with the decisions. Then, in its own commit on every platform: an absolute
-   `UNILENS_HOME` for the daemon and the state folder as its working directory (decision 2).
+   `UNILENS_HOME` for the daemon and the state folder as its working directory (decision 2). Done.
 2. The decisive experiments A to D: the launcher's hand-over of stdio, the daemon's lifetime, AF_UNIX across the
-   container's boundary with the CLI, `DESKTOP_APP_POLICY`. Stop and report the results before building.
+   container's boundary with the CLI, `DESKTOP_APP_POLICY`. Stop and report the results before building. Done (second
+   round).
 3. A Windows leg in `ci.yml` (build and test; `windows-11-arm` once x64 is green), the test fixes, and test timeouts.
+   Done: the `win-x64` leg on `windows-2025` (Arm64 commented out until it is green), junctions or a skip for links,
+   the proxy test fixed (decision 11), xunit timeouts with xUnit1069 as an error, and `--timeout 20m` on the Windows
+   legs.
 4. The small fixes, each reproduced on Windows first when it can be: encodings (hook input, console output), readers
    with `FileShare.ReadWrite | FileShare.Delete`, the atomic write fallback, log rotation, the instance file, the lock,
    paths (home folder guard, path identity, MSYS paths) and directory events. Only for Windows, or with no change of
-   behaviour on macOS and Linux.
-5. The daemon on Windows: the starter, the working directory, the orphan rule, the socket folder; the container rules
-   into architecture.md.
+   behaviour on macOS and Linux. Done. Also on every platform: an empty `--project` is refused with exit code 2, the
+   formatter's line breaks follow the file in previews, and `\n` is the last fallback of a written file.
+5. The daemon on Windows: the starter, the working directory, the orphan rule, the socket folder `<state root>\sockets`
+   (decision 4); the container rules into architecture.md. Done, with the `stopping` mark in the instance file on
+   every platform.
 6. The locks that get in Unity's way: analyzers loaded without locking their files, metadata references from a stream
    instead of `CreateFromFile`, the watchers of `Library`. Required before any Windows release. Checked with Unity open
-   on a copy of a project.
+   on a copy of a project. Done; with Unity open on Last-Round no file of the project, of Unity or of the analyzers
+   is held (Checked on Last-Round). How Unity saves is still open.
 7. Windows packaging: the zip, its `SHA256SUMS` line, the Windows check-install, and the Windows builds in
-   `release.yml`, Arm64 on `windows-11-arm`. A dry run only with the owner's go.
+   `release.yml`, Arm64 on `windows-11-arm`. A dry run only with the owner's go. Done: `scripts/package.ps1`,
+   `scripts/check-install.ps1`, `build-windows` and `verify-windows`; no dry run yet.
 8. The entry points, after everything but `scripts/install.ps1`: `plugin/bin/unilens.exe`, the extensionless command
-   in `.mcp.json`, the exec-form hook, the CI checks of decision 1, the hand-over under MINGW and `call`'s JSON (as the
-   owner confirms them), and the README (unsigned builds, Windows versions, the minimum Claude Code version),
-   plugin/README.md and `plugin/skills/unilens/SKILL.md`. Test the download against `UNILENS_RELEASE_URL=file:///…`
-   or `http://127.0.0.1:<port>` serving the zip from step 7. The owner checks macOS.
-9. `scripts/install.ps1` (decision 6).
+   in `.mcp.json`, the exec-form hook, the CI checks of decision 1, the hand-over under MINGW and the launcher test
+   with no arguments, and the README (unsigned builds, Windows versions, the minimum Claude Code version),
+   plugin/README.md and `plugin/skills/unilens/SKILL.md` (on Windows, `unilens call` from the Bash tool). Test the
+   download against `UNILENS_RELEASE_URL=file:///…` or `http://127.0.0.1:<port>` serving the zip from step 7. The
+   owner checks macOS. Done (decision 1), with `scripts/test-launcher.ps1` and `scripts/check-launcher-exe.ps1`; the
+   macOS check is open.
+9. `scripts/install.ps1` (decision 6). Done.
 
 The release is the owner's: Windows from 0.2.0 (decision 7). Run the acceptance items that need a published release
 after `master` names it.
+
+## Open items
+
+- **PowerShell 7.** The scripts ran only in Windows PowerShell 5.1 here; CI runs `package.ps1`, `check-install.ps1`
+  and the launcher scripts in `pwsh` 7, which will be their first run there.
+- **Arm64.** Nothing ran on Arm64. The `win-arm64` build was published on x64 and never started; the CI leg on
+  `windows-11-arm` is commented out, and the release jobs on that runner have not run.
+- **macOS and Linux.** `scripts/test-launcher.sh` with its new cases (no arguments, the hand-over) and `shellcheck` have
+  not run on macOS and Linux yet, nor `dotnet build Unilens.slnx` with the net48 launcher project there; the owner
+  checks his Mac.
+- **No release yet.** No dry run and no real GitHub release: the download over HTTPS from GitHub, `verify-windows`
+  and `gh release verify-asset` of the zips are untried.
+- **Unity's save.** How Unity saves scripts, scenes and prefabs is not known. A save by `MoveFileEx` over a file that
+  Unilens is reading still fails; every other way works (Files, locks and encodings). The check with Unity open
+  (step 6, acceptance) settles it.
+- **`Assembly.Location` of analyzers** is empty on Windows, since they load from bytes; an analyzer that reads it gets
+  no folder. A shadow copy under the state root would keep it, at the cost of cleaning up copies of killed daemons;
+  that is a decision for the owner. Roslyn's `AnalyzerFileReference` still opens each analyzer file briefly, sharing
+  reads only, when it first lists the analyzers.
+- **Claude Code versions.** Only the CLI 2.1.337 and the desktop app's 2.1.335 were tried. The minimums stated, 2.1.139
+  for the exec-form hook and 2.1.301 for the extensionless command on Windows, come from reports.
+- **Other Windows builds.** The watcher's behaviour when a folder is deleted and created again, and the refused
+  renames, were measured only on build 22624, whose delete has POSIX semantics.
+
+## Checked on Last-Round
+
+On 2026-12-07, with the merged working tree of steps 3 to 9, on Last-Round (Unity 6000.0.77f1, 21 source projects,
+open in Unity throughout). The build was published by `scripts/install.ps1` into a scratch `UNILENS_INSTALL_DIR`, with
+`UNILENS_BIN` and `UNILENS_HOME` pointing there. The plugin came from the clone as the README says, but enabled for that
+project only: `claude plugin marketplace add <clone> --scope local` and `claude plugin install unilens@unilens --scope
+local`. Each session called `workspace_status`, `find_symbol` and `find_references`, broke a script with an edit,
+reverted it and called `get_diagnostics`. [22624 · .NET 10.0.15]
+
+- The CLI 2.1.337 with `--plugin-dir`, inside the desktop app's container: every step passes. The hook reports
+  `CS0103` after the breaking edit and nothing after the revert.
+- The desktop app's own Claude Code 2.1.335, run headless inside the app's container with the installed plugin: the
+  server connects, the project loads in 19.7 s, every step passes; again after the review fixes, with the final
+  `unilens.exe`.
+- The CLI 2.1.337 in a terminal outside the container, with the installed plugin: every step passes; the daemon it
+  started outlives the session and stops after 30 idle minutes.
+- A session opened in the desktop app's window (its Claude Code 2.1.335, the installed plugin): every step passes,
+  the project loads in 19.4 s with 0 compiler errors, and the script is byte for byte as before after the revert.
+- Claude Code runs a directory marketplace's plugin in place: the server ran as `<clone>/plugin/bin/unilens mcp`,
+  resolved to `unilens.exe`, although the install also wrote a copy into the plugin cache. So a session holds the
+  clone's `unilens.exe`, as the README says.
+- `unilens call find_symbol '{"query": "List<int>"}' --project /c/…/Last-Round` from Git Bash through the plugin's
+  `sh` launcher hands over to `unilens.exe`, gets the JSON whole and the `/c/` path as a path, and returns at once;
+  `unilens` alone prints the usage line.
+- With Unity open and a daemon serving the project: the daemon maps no file of the project, of Unity or of the
+  analyzers (126 mapped files, scanned with `VirtualQueryEx` and `GetMappedFileName`), and all 107 DLLs in
+  `Library\ScriptAssemblies` open exclusively.
+- `scripts/package.ps1` builds `unilens-0.1.0-win-x64.zip` (42 MB; 101 MB in 245 files), and `scripts/check-install.ps1`
+  installs it through the launcher from a `file://` release: version, `mcp` initialize, `workspace_status`, `status`,
+  the hook on a broken and a fixed edit, `stop --all`, no process left.
+- `dotnet test Unilens.slnx`: 707 tests, 705 passed, 2 skipped (Unix file modes; symbolic links without Developer
+  Mode), 33 s. `scripts/test-launcher.ps1`: 51 passed. `scripts/check-launcher-exe.ps1`: the committed exe is the
+  build. [22624 · .NET 11.0.0 · inside]
+
+Not checked: Unity saving scripts, scenes and prefabs while Unilens scans, Cyrillic paths end to end, and the items
+below that need a published release.
 
 ## Acceptance on the Windows machine
 

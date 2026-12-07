@@ -109,7 +109,7 @@ public sealed class UnityAssemblyRules
         bool isReference = path.EndsWith(".asmref", StringComparison.OrdinalIgnoreCase);
         try
         {
-            using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using FileStream stream = SharedFiles.OpenRead(path);
             using JsonDocument document = JsonDocument.Parse(stream, new JsonDocumentOptions
             {
                 AllowTrailingCommas = true,

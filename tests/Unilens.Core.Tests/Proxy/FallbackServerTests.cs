@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using Unilens.Proxy;
+using Unilens.Tests.Infrastructure;
 
 namespace Unilens.Tests.Proxy;
 
@@ -12,7 +13,7 @@ namespace Unilens.Tests.Proxy;
 /// </summary>
 public sealed class FallbackServerTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.Connection)]
     public async Task AnswersTheClientWithItsInstructionsAndTheReasonItServesNothing()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

@@ -96,6 +96,9 @@ unilens call find_symbol '{"query": "PlayerController"}' --project ../OtherGame
 unilens call file_outline '{"file": "Assets/Scripts/Player.cs"}' --project ../OtherGame
 ```
 
+On Windows, run these with the Bash tool (Git Bash), not PowerShell: Git Bash passes the JSON argument whole and the
+plugin's `unilens` hands over to `unilens.exe`, while Windows PowerShell drops the quotes inside the JSON.
+
 `unilens` is on the shell's `PATH` while the plugin is enabled; if it is not found, run
 `sh "${CLAUDE_PLUGIN_ROOT}/bin/unilens"` in its place. It prints the tool's text and exits with 1 when the tool
 reports an error. The first call starts a daemon for that project, which loads it (seconds, and about 1 GB of memory

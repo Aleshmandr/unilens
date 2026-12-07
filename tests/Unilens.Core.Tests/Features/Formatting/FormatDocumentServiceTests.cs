@@ -108,6 +108,40 @@ public sealed class FormatDocumentServiceTests : IDisposable
             StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task AFileWithoutLineBreaksGetsLfWhenNothingSetsTheLineEnding()
+    {
+        // The formatter breaks the line with its own new-line option, Environment.NewLine without an end_of_line setting.
+        _fixture.Project.WriteText("Assets/Plain/.editorconfig", "[*.cs]\ncsharp_preserve_single_line_blocks = false\n");
+        _fixture.Project.WriteText("Assets/Plain/OneLine.cs", "namespace Arena { public class OneLine { } }");
+        await _fixture.LoadAsync();
+
+        await FormatAsync(["Assets/Plain/OneLine.cs"]);
+
+        string text = _fixture.Project.ReadText("Assets/Plain/OneLine.cs");
+        Assert.StartsWith("namespace Arena\n{\n", text, StringComparison.Ordinal);
+        Assert.DoesNotContain('\r', text);
+    }
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public async Task PreviewPointsAtTheReindentedLinesWhateverTheFilesLineEnding(string lineEnding)
+    {
+        // Without an end_of_line setting the formatter rewrites the line break before a re-indented line with the
+        // platform's ending, which would make the change start on the line before.
+        _fixture.Project.WriteText("Assets/Plain/Flat.cs", "namespace Arena\n{\npublic class Flat\n{\npublic int V() { return 1; }\n}\n}\n".Replace("\n", lineEnding, StringComparison.Ordinal));
+        await _fixture.LoadAsync();
+
+        string output = await FormatAsync(["Assets/Plain/Flat.cs"], preview: true);
+
+        Assert.Equal(
+            "Preview of format 1 file: 4 lines changed in 1 file. Nothing was written.\nAssets/Plain/Flat.cs: 4 lines changed\n" +
+            "  Assets/Plain/Flat.cs:3:1  public class Flat\n  Assets/Plain/Flat.cs:4:1  {\n" +
+            "  Assets/Plain/Flat.cs:5:1  public int V() { return 1; }\n  Assets/Plain/Flat.cs:6:1  }",
+            output);
+    }
+
     private async Task<string> FormatAsync(string[] files, bool preview = false) =>
         await _fixture.Format.FormatAsync(await _fixture.SolutionAsync(), files, new FormatOptions(Preview: preview), RefactoringFixture.Token);
 }

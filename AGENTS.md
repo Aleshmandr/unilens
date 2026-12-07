@@ -21,16 +21,21 @@ newer runtimes. Warnings are errors. Package versions live only in `Directory.Pa
   hosting dependency, so everything here is testable in process.
 - `src/Unilens`: the `unilens` executable: commands, daemon, stdio proxy, Claude Code hook and MCP tool
   adapters (`Tools/`).
+- `src/Unilens.Launcher`: the plugin's launcher on Windows (net48), built deterministically into the committed
+  `plugin/bin/unilens.exe`.
 - `tests/Unilens.Core.Tests`: tests against small Unity-like fixture projects under `Fixtures/`, plus tests of the
   executable's daemon client and stdio proxy against fake daemon sockets.
 - `docs/`: user and design documentation. `plugin/`: the Claude Code plugin, listed by the marketplace
   `.claude-plugin/marketplace.json`; check both with `claude plugin validate`. Its launcher `plugin/bin/unilens` is
-  POSIX `sh`; test a change with `scripts/test-launcher.sh /bin/sh` and `scripts/test-launcher.sh /bin/dash`.
+  POSIX `sh` with mode 100755; test a change with `scripts/test-launcher.sh /bin/sh` and
+  `scripts/test-launcher.sh /bin/dash`. After a change of `src/Unilens.Launcher`, run
+  `scripts\check-launcher-exe.ps1 -Update` and `scripts\test-launcher.ps1`, and commit `plugin/bin/unilens.exe`.
 - `scripts/install.sh`: the self-contained install. `scripts/package.sh`: the release archive of one platform,
   installed through the launcher by `scripts/check-install.sh`. `scripts/check-release.sh`: versions, repository, tag
-  and changelog of a release.
-- `.github/workflows/`: `ci.yml` (tests, launcher tests, package and install, shellcheck) on every push;
-  `release.yml` (build, publish and verify the release archives) on a `vX.Y.Z` tag.
+  and changelog of a release. `install.ps1`, `package.ps1`, `check-install.ps1`, `test-launcher.ps1` and
+  `check-launcher-exe.ps1` are the Windows scripts: ASCII only, for Windows PowerShell 5.1 and PowerShell 7.
+- `.github/workflows/`: `ci.yml` (tests, launcher tests, package and install on macOS, Linux and Windows,
+  shellcheck) on every push; `release.yml` (build, publish and verify the release archives) on a `vX.Y.Z` tag.
 
 `version` in `plugin/.claude-plugin/plugin.json` equals `<Version>` in `Directory.Build.props`. Releases follow
 [docs/development.md](docs/development.md#making-a-release): the tag first, `master` after a green Release run.

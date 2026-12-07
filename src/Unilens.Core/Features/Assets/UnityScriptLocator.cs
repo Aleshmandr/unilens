@@ -132,7 +132,7 @@ internal sealed class UnityScriptLocator
     {
         try
         {
-            string text = File.ReadAllText(_session.ToAbsolutePath(path));
+            string text = SharedFiles.ReadAllText(_session.ToAbsolutePath(path));
             bool hasNamespace = type.ContainingNamespace is not { IsGlobalNamespace: false } ns || text.Contains("namespace " + ns.ToDisplayString(), StringComparison.Ordinal);
             return hasNamespace && text.Contains("class " + type.Name, StringComparison.Ordinal);
         }

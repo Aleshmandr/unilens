@@ -5,6 +5,7 @@ using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using Unilens.Daemon;
+using Unilens.Tests.Infrastructure;
 
 namespace Unilens.Tests.Daemon;
 
@@ -42,7 +43,7 @@ public sealed class ToolArgumentsTests
         Assert.Null(Check("find_symbol", """{"query": "Player", "extra": 1}"""));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.Connection)]
     public async Task TheServerAnswersWithTheProblemBeforeBindingTheArguments()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

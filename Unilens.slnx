@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/Unilens.Core/Unilens.Core.csproj" />
+    <Project Path="src/Unilens.Launcher/Unilens.Launcher.csproj" />
     <Project Path="src/Unilens/Unilens.csproj" />
   </Folder>
   <Folder Name="/tests/">

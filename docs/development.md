@@ -52,6 +52,34 @@ Rules:
 module, background tasks started) for behaviour that crosses features, such as refactorings over the real asset
 index.
 
+### Timeouts
+
+Tests that can hang (on pipes, sockets, processes or the file watcher) carry an xunit timeout from
+`Infrastructure/TestTimeouts.cs`: `Connection` (60 seconds) for servers, the proxy and the daemon client, `Watcher`
+(5 minutes) for a fixture that loads and a watcher that must see a change. A test past its timeout fails alone and the
+run goes on. The analyzer rule xUnit1069 is an error here: a test with a timeout must pass
+`TestContext.Current.CancellationToken` on, or it cannot be stopped. CI also bounds the whole run on Windows with
+`dotnet test Unilens.slnx --timeout 20m`, so a hang outside a timed test ends the run with a report instead of at the
+job's limit.
+
+### Windows
+
+The same commands build and test on Windows, in PowerShell or Git Bash. `Unilens.slnx` includes the Windows launcher,
+`src/Unilens.Launcher` (.NET Framework 4.8 from reference assemblies, so it builds on every platform).
+
+- **Inside the Claude desktop app**, set `TMP` and `TEMP` to a folder outside `AppData` before `dotnet test` or a
+  script: the tests put sockets under the temporary folder, and sockets under `AppData` fail in the app's container.
+  A terminal outside the app needs nothing.
+- **Symbolic links** need Developer Mode or an elevated process. Tests that link to a folder by an absolute path make a
+  junction instead when they cannot make a link (`Infrastructure/FileLinks.cs`); Unilens resolves both the same way.
+  `PathUtilitiesTests.ResolvesSymbolicLinksAlongAPath` needs relative and chained links, so it is skipped with the
+  reason there. GitHub's Windows runners are elevated and use real links.
+- **PowerShell and daemons.** A command that may start a daemon (`unilens call`, `unilens mcp`, a script that runs
+  them) must not run under Windows PowerShell 5.1 `Start-Process -Wait`, which then waits for the daemon too (see
+  [architecture.md](architecture.md#the-daemon-on-windows)). Use `$p = Start-Process -PassThru …`, read `$p.Handle`
+  once so that `$p.ExitCode` is kept, and `$p.WaitForExit()`. Calling it directly, also with its output captured
+  (`$x = & unilens call …`), returns as soon as the command ends.
+
 ## Run from source
 
 ```bash
@@ -77,6 +105,9 @@ src/Unilens/bin/Debug/net10.0/unilens call find_symbol '{"query": "GSys"}' --pro
 export UNILENS_HOME=/tmp/unilens-dev
 ```
 
+- On Windows the apphost is `src\Unilens\bin\Debug\net10.0\unilens.exe`, and in PowerShell the state folder is
+  `$env:UNILENS_HOME = "$env:USERPROFILE\unilens-dev"`. Keep it short, since the sockets lie in it and a socket path
+  may have at most 107 bytes, and outside `AppData` when the desktop app runs Unilens (it warns otherwise).
 - After rebuilding, stop the old daemon (`unilens stop`) so the next call starts one from the new build.
 
 To try a build in Claude Code, run the plugin against it in a separate Claude Code configuration, as described in
@@ -112,7 +143,7 @@ export DOTNET_ROOT=$(brew --prefix dotnet)/libexec
 claude plugin marketplace add "$PWD"
 claude plugin install unilens@unilens --scope user
 cd /path/to/UnityProject
-claude mcp list                    # plugin:unilens:unilens: /bin/sh …/plugin/bin/unilens mcp - ✔ Connected
+claude mcp list                    # plugin:unilens:unilens: …/plugin/bin/unilens mcp - ✔ Connected
 claude --debug-file /tmp/claude-unilens-dev.log
 ```
 
@@ -167,9 +198,29 @@ configuration are never read. The cases cover the MCP path and its wait, the hoo
 archives with `..` paths, links or a second folder, the release URLs the launcher accepts, redirects and credentials
 in them, the stand-in during a slow download and the ids it answers, concurrent starts, the lock and its takeover
 from a killed worker, a worker that outlives a kill of its process group, upgrades with the fallback and the cleanup,
-the lookup order, the data folder in Claude's Bash tool and in a marketplace folder, platforms, and
-`unilens launcher`. It prints one PASS or FAIL line per case and exits with 1 when one failed; a shell takes about two
-minutes. It needs python3, curl, tar and gzip, and no .NET.
+the lookup order, the data folder in Claude's Bash tool and in a marketplace folder, platforms, `unilens launcher`,
+no arguments, and the hand-over to `unilens.exe` under Git Bash, MSYS2 and Cygwin (by a `uname` stand-in, with a path
+of backslashes and a launcher found on `PATH`). It prints one PASS or FAIL line per case and exits with 1 when one
+failed; a shell takes about two minutes. It needs python3, curl, tar and gzip, and no .NET.
+
+`plugin/bin/unilens.exe`, the Windows launcher, is built from `src/Unilens.Launcher` and committed, so that the plugin
+needs no build. Its build is deterministic with a pinned compiler, so after every change of the launcher's source:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\check-launcher-exe.ps1 -Update
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-launcher.ps1
+```
+
+and commit `plugin/bin/unilens.exe` with the source. `check-launcher-exe.ps1` rebuilds the launcher in Release
+(`--no-incremental`), prints the SDK and the compiler it used and compares the bytes with the committed file; without
+`-Update` it exits with 1 on a difference, as CI runs it. `test-launcher.ps1 [-Launcher <exe>]` is the Windows
+counterpart of `test-launcher.sh`, with the cases that apply on Windows: the lookup order, downloads from a fake release
+on 127.0.0.1 and from a `file://` folder, failed downloads and the cooldown, the stand-in, the hook, the lock, the
+detached worker, upgrades, fallback and cleanup, the data folder, the platform, `unilens launcher`, no arguments, and
+the hand-over of arguments, exit code and standard streams to the build. Its fake builds and release server are small
+C# programs compiled with the .NET Framework's own `csc.exe`, and every run gets a scratch `USERPROFILE`, data folder,
+`UNILENS_HOME` and `TEMP`. It takes about two minutes, needs `curl.exe` in `System32`, and with `TEST_VERBOSE=1` prints
+the files of a failing case. `-Launcher` tests a fresh build before it is copied into `plugin/bin/`.
 
 For a quick look at the stand-in, send it an `initialize` request:
 
@@ -180,7 +231,8 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol
 
 An MCP session through it is the raw session of [Debugging](#debugging) with `/bin/sh plugin/bin/unilens mcp` in
 place of `unilens mcp`; set `CLAUDE_PROJECT_DIR` to the folder a Claude Code session would start in.
-`/bin/sh plugin/bin/unilens launcher` shows which build the plugin runs on this computer.
+`/bin/sh plugin/bin/unilens launcher` shows which build the plugin runs on this computer. On Windows the same commands
+are `plugin\bin\unilens.exe mcp` and `plugin\bin\unilens.exe launcher`.
 
 ## Debugging
 
@@ -220,6 +272,25 @@ a `.unilens-install` file; it refuses a folder that is not empty and has neither
 ```bash
 dotnet publish src/Unilens -c Release -r osx-arm64 --self-contained -o out/osx-arm64
 ```
+
+On Windows, `scripts\install.ps1` does the same for `win-x64` or `win-arm64` (by `IsWow64Process2`; override with
+`UNILENS_RID`) into `%USERPROFILE%\.unilens\bin` (override with `UNILENS_INSTALL_DIR`):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1
+```
+
+- It publishes into a staging folder and runs the new `unilens version`; when Windows refuses to run it, it says
+  whether Smart App Control is the cause.
+- It runs `unilens stop --all` with the new build, deletes a `bin.old` left by an earlier install, renames `bin` to
+  `bin.old` (5 tries), copies the build, writes `.unilens-install` last and deletes `bin.old`, its marker last.
+- Windows refuses to rename the folder while a `unilens.exe` runs from it, while a process has its working directory
+  in it, or while a file in it is open, even with delete sharing (measured). That is how it finds running sessions: it
+  names the processes, asks to close the Claude Code sessions that use Unilens and exits with 1 without changing
+  anything.
+- A copy that fails is deleted and `bin.old` moved back. A `bin.old` still in use after the copy stays, with its
+  marker, for the next install.
+- Then it prints the commands that add the plugin and, for a registration by hand, the server and the exec-form hook.
 
 The bundled analyzers (Microsoft.Unity.Analyzers and the C# code style analyzers) are copied into an
 `analyzers/` folder next to the executable; Unilens loads them from there. The output is a folder, not a
@@ -286,24 +357,61 @@ on a problem and 2 on wrong arguments.
 `scripts/test-launcher.sh [SHELL]` tests the launcher against fake releases ([The Claude Code
 plugin](#the-claude-code-plugin)).
 
+Windows has its own scripts in PowerShell. They must work in Windows PowerShell 5.1 and PowerShell 7, and are ASCII
+only (CI checks it), because Windows PowerShell 5.1 reads a script without a byte order mark in the computer's ANSI
+code page. Its default execution policy on client editions blocks scripts, so start them as
+`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\<name>.ps1 …`. They start processes through
+`CreateProcess` with an explicit handle list, never `Start-Process -Wait` (see [Windows](#windows)).
+
+`scripts\package.ps1 [-Rid win-x64|win-arm64]` is the counterpart of `package.sh`:
+
+- it writes `dist\unilens-<version>-<rid>.zip`: one folder `unilens-<version>-<rid>/` with `unilens.exe`, the rest of
+  the self-contained publish (`analyzers\` included), `LICENSE` and `THIRD-PARTY-NOTICES.md`; entries sorted, `/` as
+  separator, every time 1980-02-01 00:00;
+- the zip is the same for the same commit and the same PowerShell, but Windows PowerShell 5.1 and PowerShell 7 give
+  different bytes, since the deflate comes from the .NET that runs the script; releases use the runner's `pwsh`;
+- it prints the archive's line of `SHA256SUMS`;
+- when this computer can run the build (its own processor, or `win-x64` on Windows 11 on Arm64), it makes a `file://`
+  release and installs it with `scripts\check-install.ps1`.
+
+A `win-x64` build has 245 files, 101 MB unpacked, 42 MB zipped; `win-arm64` 110 MB and 41 MB.
+
+`scripts\check-install.ps1 [<release-url>] [-Launcher <exe>]` is the counterpart of `check-install.sh`, through
+`plugin\bin\unilens.exe` (or the launcher given, to test a fresh build). It runs the launcher with a minimal
+environment and its own `USERPROFILE`, plugin data folder, `UNILENS_HOME`, `TMP` and `TEMP` in a work folder under
+`TMP`, with `UNILENS_USE_RELEASE=1`. It checks that `unilens launcher fetch` installs the build and releases the lock,
+that `unilens version` prints the plugin's version, that `unilens mcp` answers `initialize` as that version and not as
+the stand-in, `unilens call workspace_status` and `unilens status`, that the hook reports a broken edit and then its
+fix, and that `unilens stop --all` leaves no process. `UNILENS_RID` selects the build. Inside the Claude desktop app,
+`TMP` must lie outside `AppData` (see [Windows](#windows)).
+
 ### Workflows
 
 - `.github/workflows/ci.yml` runs on every push to a branch and on pull requests. On `macos-26` (Apple silicon) and
   `ubuntu-24.04` (x64): `check-release.sh`, the launcher tests (`/bin/sh` and `/bin/dash` on macOS, `/bin/sh`, which is
-  dash, on Ubuntu), `dotnet test`, and `package.sh` with its install check. A second job runs `shellcheck` on the
-  launcher and the scripts.
+  dash, on Ubuntu), `dotnet test`, and `package.sh` with its install check. On `windows-2025`, in `pwsh`: the build,
+  `dotnet test Unilens.slnx --timeout 20m`, `test-launcher.ps1`, `check-launcher-exe.ps1` and
+  `package.ps1 -Rid win-x64` with its install check (`win-arm64` on `windows-11-arm` is commented out until
+  `win-x64` is green). A last job runs `shellcheck` on the launcher and the scripts, checks that `plugin/bin/unilens`
+  has mode 100755 in git and `#!/bin/sh` as its first line (Claude Code runs it directly), and that `scripts/*.ps1`
+  are ASCII.
 - `.github/workflows/release.yml` runs on a pushed `v*` tag:
   1. `check`: `check-release.sh <tag> --notes`.
   2. `build`, on four runners: `osx-arm64` on `macos-26`, `osx-x64` on `macos-26-intel`, `linux-x64` on
      `ubuntu-24.04` and `linux-arm64` on `ubuntu-24.04-arm`. Each runs the launcher tests, `dotnet test` and
      `package.sh <rid>` with its install check, because CI may not have run on a commit that is pushed only as a tag.
-  3. `publish`: writes `SHA256SUMS` of the archives, refuses an archive of another version, refuses to publish when
-     the tag no longer names the commit the run built, and creates the release with `gh release create --verify-tag`,
-     which makes a draft, uploads the files and then publishes it. Then `gh release verify` must find GitHub's
-     attestation of the release, which exists only when release immutability is on; it tries for about a minute. It
-     is the only job that can write to the repository, and it checks out nothing.
+     `build-windows` does the same for `win-x64` on `windows-2025` and `win-arm64` on `windows-11-arm`, in `pwsh`:
+     `test-launcher.ps1`, `check-launcher-exe.ps1`, `dotnet test --timeout 20m` and `package.ps1 -Rid <rid>`. The
+     Windows builds are not signed.
+  3. `publish`: writes `SHA256SUMS` of the archives (the `.tar.gz` and `.zip` files), refuses an archive of another
+     version, refuses to publish when the tag no longer names the commit the run built, and creates the release with
+     `gh release create --verify-tag`, which makes a draft, uploads the files and then publishes it. Then
+     `gh release verify` must find GitHub's attestation of the release, which exists only when release immutability
+     is on; it tries for about a minute. It is the only job that can write to the repository, and it checks out
+     nothing.
   4. `verify`, on the same four runners: `check-install.sh` without an argument, so the launcher of the tag downloads
-     the published release from GitHub, checks it and runs it.
+     the published release from GitHub, checks it and runs it. `verify-windows` does the same with `check-install.ps1`
+     on the two Windows runners.
 - `.github/dependabot.yml` proposes updates of the actions once a month.
 
 Every action is pinned to a full commit SHA, every job states its own permissions, and checkouts keep no
@@ -336,10 +444,12 @@ The tag goes to GitHub first, and `master` follows only after the Release run is
    `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and put an empty `## [Unreleased]` above
    it. Commit as "Unilens X.Y.Z".
 2. Check locally: `scripts/check-release.sh vX.Y.Z && scripts/package.sh`. On an Apple silicon Mac with Rosetta,
-   `scripts/package.sh osx-x64` also installs and runs the Intel build.
+   `scripts/package.sh osx-x64` also installs and runs the Intel build. On Windows, `scripts\package.ps1` builds and
+   installs the zip of this computer.
 3. Tag, and push only the tag: `git tag -a vX.Y.Z -m "Unilens X.Y.Z" && git push origin vX.Y.Z`. The push uploads
    the commit; `master` on GitHub does not move.
-4. Watch Actions → Release: check, build ×4, publish, verify ×4. When it is green, run `git push origin master`,
+4. Watch Actions → Release: check, build ×4, build-windows ×2, publish, verify ×4, verify-windows ×2. When it is
+   green, run `git push origin master`,
    which fast-forwards. Users get X.Y.Z from then on.
 
 The first release, 0.1.0, is the exception: `master` went to GitHub before it, because the workflows must be there
@@ -347,8 +457,9 @@ for a dry run. Until 0.1.0 is published, an install gets the stand-in, which say
 In step 4, `master` is then pushed with the release commit.
 
 A dry run: Actions → Release → Run workflow, on any branch; the button appears once the workflow is on `master`
-on GitHub. It runs `check` without a tag (versions, repository, notes from `[Unreleased]`) and `build` on the four
-runners, install checks included, and skips `publish` and `verify`: nothing is published. Run it before the first
+on GitHub. It runs `check` without a tag (versions, repository, notes from `[Unreleased]`), `build` on the four
+runners and `build-windows` on the two, install checks included, and skips `publish` and the verify jobs: nothing is
+published. Run it before the first
 release and after a change of the workflows.
 
 When a run fails:
@@ -388,15 +499,21 @@ src/Unilens/               the `unilens` executable
   Daemon/                  daemon server and client
   Proxy/                   the stdio proxy
   Tools/                   MCP tool adapters, one class per feature
+src/Unilens.Launcher/      the Windows launcher (net48), built into the committed plugin/bin/unilens.exe
 tests/Unilens.Core.Tests/  tests: Features/<Feature>/, Integration/, Fixtures/, Infrastructure/FixtureProject
-plugin/                    the Claude Code plugin: launcher (bin/), MCP server, hook, skill
+plugin/                    the Claude Code plugin: launchers (bin/unilens, bin/unilens.exe), MCP server, hook, skill
 .claude-plugin/            the marketplace that lists the plugin
 .github/workflows/         ci.yml (every push) and release.yml (a vX.Y.Z tag)
 scripts/install.sh         self-contained build and install
+scripts/install.ps1        the same on Windows
 scripts/package.sh         release archive of one platform, checked with check-install.sh
+scripts/package.ps1        the zip of one Windows platform, checked with check-install.ps1
 scripts/check-install.sh   installs a release through the launcher and runs it
+scripts/check-install.ps1  the same through the Windows launcher
 scripts/check-release.sh   versions, repository, tag and changelog; release notes
 scripts/test-launcher.sh   the launcher against fake releases
+scripts/test-launcher.ps1  the Windows launcher against fake releases
+scripts/check-launcher-exe.ps1  rebuilds the Windows launcher and compares it with the committed one (-Update copies)
 docs/                      documentation
 ```
 

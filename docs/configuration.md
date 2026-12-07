@@ -35,7 +35,7 @@ UTF-8 and has no byte order mark keeps its bytes as they are) and decides the li
 
 | Setting | Effect |
 |---|---|
-| `end_of_line = lf \| crlf \| cr` | Every line break of a written file. Unset: the file's own dominant line ending; for a new file, the line endings of the generated text. |
+| `end_of_line = lf \| crlf \| cr` | Every line break of a written file. Unset: the file's own dominant line ending (`\n` for a file without line breaks, on every platform); for a new file, the line endings of the generated text. |
 | `insert_final_newline = true` | The file ends with a line break. |
 | `insert_final_newline = false` | The file ends without one: a trailing line break is removed. |
 | (unset) | The file keeps what it had. |
@@ -83,7 +83,7 @@ tool call starts a daemon with the new settings).
 
 | Variable | Meaning |
 |---|---|
-| `UNILENS_HOME` | The state folder for instance files and logs. Default: `~/.unilens`. A relative path is taken from the current directory of each `unilens` command, so `unilens status` or `unilens stop` run from another folder look in another state folder; prefer an absolute path. |
+| `UNILENS_HOME` | The state folder for instance files and logs. Default: `~/.unilens` (`%USERPROFILE%\.unilens` on Windows). A relative path is taken from the current directory of each `unilens` command, so `unilens status` or `unilens stop` run from another folder look in another state folder; prefer an absolute path. On Windows it also holds the sockets (`<state folder>\sockets`), so keep it short: a socket path may have at most 107 bytes, which the default meets while the user folder's name has at most 50 bytes. Under the Claude desktop app keep it outside `AppData`, where the app's processes do not share files or sockets with the rest of the system; Unilens warns about such a folder. |
 | `UNILENS_LOG_LEVEL` | The daemon's log level: `Trace`, `Debug`, `Information` (default), `Warning`, `Error`. |
 
 Logs are in `<state folder>/logs/<instance id>.log`; `unilens status` shows the instance ids.

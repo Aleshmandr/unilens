@@ -52,28 +52,53 @@ connections over a local socket. Every connection is an independent MCP server i
 
 - **Identity.** The project root is normalized (full path, symbolic links resolved, no trailing separator, real
   case on case-insensitive file systems) and hashed: the first 16 hex characters of its SHA-256 are the instance
-  id. So `/tmp/Game` and `/private/tmp/Game`, or a linked folder and its target, get one daemon.
-- **Files.** Under the state root `~/.unilens/` (override: `UNILENS_HOME`):
-  - `instances/<id>.json`: pid, project root, Unilens version, socket path, start time;
+  id. So `/tmp/Game` and `/private/tmp/Game`, or a linked folder and its target, get one daemon. On Windows the
+  normal form also has the drive letter in upper case, a UNC root (`\\server\share`) in lower case, long names
+  instead of 8.3 short names (`Path.GetFullPath` expands them) and no `\\?\` prefix, so `c:\users\you\gameproject`,
+  `C:\Users\you\GAMEPR~1` and `\\?\C:\Users\you\GameProject` get one daemon. Substituted (`subst`) and mapped drives
+  are not resolved to their targets: agents pass absolute paths on those drives as they are, and these would then lie
+  outside the root. So a folder reached through such a drive and through its target gets two daemons.
+- **Files.** Under the state root `~/.unilens/` (override: `UNILENS_HOME`; `%USERPROFILE%\.unilens` on Windows):
+  - `instances/<id>.json`: pid, project root, Unilens version, socket path, start time, and `"stopping": true` once
+    the daemon has begun to stop (see Shutdown). Clients read it with `FileShare.ReadWrite | FileShare.Delete`. The
+    daemon writes it to a temporary file and renames that over it; Windows refuses that rename while any program
+    holds the file open (a client reading it, a virus scanner), so there it is tried again for about a second;
   - `instances/<id>.lock`: held exclusively while the daemon runs, so only one daemon starts per project. The
     lock, not the pid in the instance file, tells clients whether a daemon runs: a pid is reused after a crash
-    or a reboot;
-  - `logs/<id>.log`: the daemon log, rotated at start when it grows past 10 MB.
-  The socket is `<sockets>/<id>-<home key>.sock`, outside the state root because macOS limits socket paths to 104
-  bytes. `<sockets>` is `$XDG_RUNTIME_DIR/unilens` when that is set, otherwise `<temp>/unilens-<uid>`; the daemon
-  creates it with mode 0700, and the daemon and its clients refuse it when it is a symbolic link or belongs to
-  another user, who could otherwise replace the socket and read every request. The home key (the first 8 hex
-  characters of the SHA-256 of the state root) keeps daemons of different state roots apart, so a development build
-  with its own `UNILENS_HOME` never reaches or replaces the installed daemon's socket.
+    or a reboot. A lock file that cannot be opened for another reason (on Windows, a file being deleted or read-only)
+    is logged with the reason, and the daemon exits with code 1;
+  - `logs/<id>.log`: the daemon log, rotated at start when it grows past 10 MB. When another program holds it so that
+    it cannot be moved (on Windows, an editor or a viewer), the log grows on with a warning line.
+  The socket is `<sockets>/<id>-<home key>.sock`. On macOS and Linux `<sockets>` lies outside the state root, because
+  macOS limits socket paths to 104 bytes: it is `$XDG_RUNTIME_DIR/unilens` when that is set, otherwise
+  `<temp>/unilens-<uid>`; the daemon creates it with mode 0700, and the daemon and its clients refuse it when it is a
+  symbolic link or belongs to another user, who could otherwise replace the socket and read every request. On
+  Windows `<sockets>` is `<state root>\sockets`: the temporary folder lies under `AppData`, where sockets fail inside
+  the Claude desktop app (see The daemon on Windows), and `TMP` and `TEMP` play no part. The daemon creates the folder
+  and makes the user its owner, since an elevated process would create it owned by Administrators; the daemon and its
+  clients refuse it when it is a reparse point (a symbolic link or a junction) or its owner is neither the user nor
+  the token's default owner. The home key (the first 8 hex characters of the SHA-256 of the state root, which on
+  Windows has the normal form of Identity, so every spelling of `UNILENS_HOME` gives one name) keeps daemons of
+  different state roots apart, so a development build with its own `UNILENS_HOME` never reaches or replaces the
+  installed daemon's socket.
+- **Problems known without the log.** Every socket path of a folder has the same length. When it is longer than the
+  system allows (107 bytes of UTF-8 on Windows and Linux, 103 on macOS), the daemon logs why and exits with code 1;
+  the message names the remedy, a shorter `UNILENS_HOME` on Windows and a shorter `TMPDIR` or `XDG_RUNTIME_DIR`
+  elsewhere. On Windows a state root under `%LOCALAPPDATA%` or `%APPDATA%` (in the 8.3 spelling too) draws a warning
+  in the daemon log. `unilens status` prints such a problem on stderr, and `unilens call`, the proxy's stderr line and
+  its fallback `workspace_status` add it to their failure text (`InstancePaths.FindProblem`: the path length, an
+  unsafe socket folder, the `AppData` warning).
 - **Startup.** The client starts the daemon with the state root as its working directory and as an absolute
   `UNILENS_HOME`, so a relative `UNILENS_HOME` names one folder for both, and the daemon holds no project folder as
-  its working directory (Windows cannot rename or delete one, which `git worktree remove` needs). The daemon detaches
-  from the starting terminal (`setsid`), takes the lock, checks the socket folder,
-  opens the socket (refusing to replace one that another process listens on), writes the instance file, and only
-  then starts loading the workspace in the background. A daemon that finds the lock taken exits with code 0; one
-  that fails exits with code 1 after writing the reason to its log (its standard streams go nowhere). The client
-  that started it stops waiting at once on a failure, and on code 0 waits for the other daemon's socket, starting
-  again when a stopping daemon let go of the lock. MCP `initialize` is
+  its working directory (Windows cannot rename or delete one, which `git worktree remove` needs). On macOS and Linux
+  the client starts the daemon itself, and the daemon detaches from the starting terminal (`setsid`); on Windows the
+  client runs a short-lived starter (see The daemon on Windows). The daemon takes the lock, checks the length of the
+  socket path and the socket folder, opens the socket (refusing to replace one that another process listens on),
+  writes the instance file, and only then starts loading the workspace in the background. A daemon that finds the
+  lock taken exits with code 0; one that fails exits with code 1 after writing the reason to its log (its standard
+  streams go nowhere), and one whose folder holds no Unity project with code 2. The client that started it stops
+  waiting at once on a failure, and on code 0 waits for the other daemon's socket, starting again when a stopping
+  daemon let go of the lock. MCP `initialize` is
   answered at once; a tool called before the load ends waits for it (bounded, see Timeouts) and reports
   progress if it gives up. `workspace_status` does not wait: it reports the progress right away.
 - **Server instructions.** Every MCP connection's `initialize` result carries instructions for coding agents built
@@ -102,9 +127,12 @@ connections over a local socket. Every connection is an independent MCP server i
 - **Shutdown.** After `idleTimeout` (default 30 minutes) with no open connection, on `unilens stop`, when its
   version is older than a client's (the client asks it to stop and starts its own), or when its socket file
   disappears (a cleaned temporary folder; checked every 5 seconds), since no client could reach it while it kept
-  the lock. It stops accepting connections, answers no new request (they are not run, so they are safe to send
-  again), and waits up to 10 seconds for the requests in flight to send their answers before it closes the
-  connections, so a refactoring that is writing files reports what it wrote. It does not wait for a
+  the lock. It writes `"stopping": true` into its instance file and then stops accepting connections; closing the
+  listener removes the socket file at once, while the daemon holds the lock for up to a minute more, so the mark
+  keeps clients from taking it for an orphan (see A daemon that cannot be reached). It answers no new request (they
+  are not run, so they are safe to send again), and waits up to 10 seconds for the requests in flight to send their
+  answers before it closes the connections, so a refactoring that is writing files reports what it wrote. It does
+  not wait for a
   `subscriptions/listen` request: a client of MCP 2026-07-28 (Claude Code from 2.1.292) holds one open for
   notifications as long as it is connected, and it is answered only when the connection closes. A write that has
   started is never cut off: once the workspace holds the change, the files are written whatever happens to the
@@ -112,6 +140,47 @@ connections over a local socket. Every connection is an independent MCP server i
   names its own pid) and the socket, and releases the lock; the empty lock file stays for the next daemon.
 - **Configuration.** `unilens.json` is read once at startup. When it changes, the daemon logs that a restart
   (`unilens stop`) is needed; the next client starts a daemon with the new settings.
+
+### The daemon on Windows
+
+A daemon that is its client's direct child inherits the client's handles, so a caller that reads the client's output
+waits until the daemon exits (a captured `unilens call` once returned after 33 minutes). It also stays in the
+client's job, and Claude Code ends a stdio server's whole process tree about 400 ms after it closes the server's
+stdin, direct children included even when they left its job. So on Windows the client runs a hidden starter,
+`unilens __start-daemon --project <root>`, with no inherited handle and no window, and waits up to 10 seconds for it
+(`DaemonStarter`):
+
+- The starter creates the daemon with no inherited handle and no console (`DETACHED_PROCESS`), in a process group of
+  its own, and out of the job (`CREATE_BREAKAWAY_FROM_JOB`). Where the job forbids that (error 5), it creates the
+  daemon again without breakaway, and the daemon stays in that job. A starter that cannot create the daemon writes
+  why into the daemon log and exits with code 1.
+- The starter waits 300 ms for a daemon that fails at once; no longer, since a tree kill of its client while the
+  starter runs takes the daemon too. When the daemon has exited by then, the starter exits with the daemon's code
+  (0, 1 or 2, see Startup); otherwise with 3.
+- On 3 the client finds the daemon as the starter's child while it still holds the starter's handle (so the pid
+  names that starter alone), and waits on the daemon's handle, so a daemon that fails later ends the wait at once.
+  When the daemon is already gone, the lock tells which ending it was: held, another daemon runs (as code 0); free,
+  it failed (as code 1).
+
+The daemon's parent has exited, so it belongs to no process tree that is ended later. `setsid` has no counterpart;
+the daemon does nothing to detach itself.
+
+The Claude desktop app runs every session in a container, which sets these rules (measured; see
+[windows.md](windows.md) while it exists):
+
+- The processes of a desktop session run in that session's job, which the app ends when the session is archived.
+  Commands of the Bash tool, and what they start, run in an app-wide job. A daemon that breaks away from a session's
+  job, or one that cannot break away from the Bash tool's job, lives in the app-wide job: through archived sessions
+  and hours of idle, until the app updates. The next client then starts a new daemon. A daemon started from a terminal
+  lives on after its session and its terminal. Clients of the desktop app and of terminals share one daemon,
+  whichever started it.
+- Nothing shared lives under `AppData`: files the app's processes create there go to the package's private
+  `LocalCache` and are invisible outside, and sockets there fail. So the state root, the sockets and the downloads lie
+  outside `%LOCALAPPDATA%` and `%APPDATA%`, and Unilens warns about an `UNILENS_HOME` there.
+- Unilens never leaves the container through WMI or the Task Scheduler.
+- Windows PowerShell 5.1 `Start-Process -Wait` puts the program in a job of its own that forbids breakaway and waits
+  for every process in it, so a `unilens call` that starts a daemon returns only when the daemon exits, and that
+  daemon lives no longer than the caller's session. Scripts use `-PassThru` and `WaitForExit()` instead.
 
 ### `unilens mcp`
 
@@ -129,10 +198,11 @@ milliseconds.
   folders, folders ending in `~` and build output, caches and package stores (`Assets`, `Library`, `Temp`, `Logs`,
   `obj`, `bin`, `Build`, `Builds`, `node_modules`, `Packages`, `PackageCache`, `DerivedData`, `Pods`), does not
   descend into a project it found, and stops after 2,000 folders or 300 milliseconds. It never runs from a home
-  folder, a folder above one or the root of a file system: they never hold just one project, and macOS asks the
-  user before a program reads some folders of a home. Exactly one project found by a search that did not stop at
-  its limits is served; with several, none is chosen. `unilens call` and `unilens stop` use the same discovery
-  from `--project` or the current directory, without `CLAUDE_PROJECT_DIR`.
+  folder, a folder above one or the root of a file system (compared without case on Windows): they never hold just
+  one project, and macOS asks the user before a program reads some folders of a home. Exactly one project found by a
+  search that did not stop at its limits is served; with several, none is chosen. `unilens call` and `unilens stop`
+  use the same discovery from `--project` or the current directory, without `CLAUDE_PROJECT_DIR`. An empty
+  `--project` (an unset variable in a script) is refused with exit code 2 rather than read as the current directory.
 - **Git worktrees in discovery.** When the current directory lies in a linked git worktree of the repository that
   holds the session's folder (a session working in `.claude/worktrees/<name>/` whose `CLAUDE_PROJECT_DIR` names the
   main checkout), the search starts from the current directory, so the worktree's project is served. The search up
@@ -162,16 +232,23 @@ milliseconds.
   the replayed `initialize` is dropped when the client already has one, and forwarded when the old daemon went
   away before answering.
 - **A daemon that cannot be reached.** When the instance file names a daemon that holds the lock but whose socket
-  file is gone, the client sends it SIGTERM before it starts a new one (and `unilens stop` does the same), so the
-  orphan does not keep the lock until its idle timeout. Only a process that started before its instance file was
-  written is signalled, never a later program that reused the pid, and never a daemon that is stopping (it keeps
-  its socket file until it lets go of the lock).
+  file is gone, the client ends it before it starts a new one (and `unilens stop` does the same), so the orphan does
+  not keep the lock until its idle timeout. Only a process that started before its instance file was written is
+  ended, never a later program that reused the pid, and never a daemon that is stopping: a stopping daemon has no
+  socket file either, so the client reads the instance file again after it found the socket gone, and leaves the
+  daemon alone when the file is gone, says `stopping`, or names another pid or start time. On macOS and Linux the
+  client sends SIGTERM. Windows has no signals: the client opens the process once, checks on that handle that it has
+  not exited, that it was created no later than 2 seconds after the start time of the instance file, and that its
+  executable is `unilens` or the client's own (the `dotnet` host of a development run), since Windows reuses a pid
+  soon; then it ends that process alone (`TerminateProcess`) and waits up to 5 seconds for it, so the lock is free
+  when the new daemon starts.
 
 ### `unilens hook claude-post-tool-use`
 
-A Claude Code `PostToolUse` hook command for `Edit|Write|MultiEdit`. It reads the hook JSON from stdin,
-takes `tool_input.file_path`, ignores anything that is not a `.cs` file inside a Unity project (found as in Git
-worktrees in discovery, so a file of a nested worktree goes to that worktree's daemon), and asks the
+A Claude Code `PostToolUse` hook command for `Edit|Write|MultiEdit`. It reads the hook JSON from stdin as UTF-8
+(whatever the console's code page on Windows), takes `tool_input.file_path`, ignores anything that is not a `.cs`
+file inside a Unity project (found as in Git worktrees in discovery, so a file of a nested worktree goes to that
+worktree's daemon), and asks the
 project's daemon (found by the project root with links resolved; the file path is rebased onto that root) for diagnostics of that file and of the files that depend on what it declares. It never
 starts a daemon (loading takes too long for a hook); without a running daemon it exits silently.
 
@@ -201,28 +278,42 @@ user scope, it makes Claude use Unilens in every Unity project without anything 
   works on C# in a Unity project;
 - the hook's diagnostics, which appear only after an edit of a `.cs` file that has errors.
 
-The plugin starts Unilens through `bin/unilens`, a POSIX `sh` launcher run as `/bin/sh <launcher> …`, so neither `PATH`
-nor the launcher's executable bit matters: Claude Code starts plugin servers and hooks with the environment of the
-app or shell that started it, which seldom has `~/.unilens/bin` on `PATH`. The launcher replaces itself with the
-executable (`exec`), so the MCP bytes on stdin and stdout pass through untouched. The hook command uses shell
-form (`/bin/sh "${CLAUDE_PLUGIN_ROOT}/bin/unilens" hook claude-post-tool-use`), which older Claude Code versions run
-the same way; in a version without the newer exec form, a hook with `args` would start a bare shell that reads the
-hook's input as commands.
+The server (`.mcp.json`) and the hook (`hooks.json`, in exec form: `command` and `args`, run without a shell) both
+start `${CLAUDE_PLUGIN_ROOT}/bin/unilens`, a command without an extension, so neither depends on `PATH`: Claude Code
+starts plugin servers and hooks with the environment of the app or shell that started it, which seldom has
+`~/.unilens/bin` on `PATH`. One configuration serves every platform:
+
+- macOS and Linux run `bin/unilens`, a POSIX `sh` launcher, by its `#!/bin/sh` line. It needs its executable bit
+  (mode 100755, which CI checks): without it, or on a home folder mounted `noexec`, the start fails and Claude Code
+  skips the server for 15 minutes. The launcher replaces itself with the executable (`exec`), so the MCP bytes on
+  stdin and stdout pass through untouched.
+- Windows resolves the command to `bin/unilens.exe`, the Windows launcher (below). Claude Code does that from
+  2.1.301, according to reports; it was checked with the CLI 2.1.337 and the desktop app's 2.1.335.
+- The exec-form hook needs Claude Code 2.1.139 or later. An older version ignores `args` and runs `command` alone
+  after every edit; both launchers, started with no arguments, print one usage line and exit 0, with no lookup, wait
+  or download.
+
 Claude Code also puts the plugin's `bin/` on the `PATH` of its Bash tool, so Claude can run `unilens call` for
-another project.
+another project. On Windows that tool runs Git Bash, where `unilens` names the `sh` launcher even with `unilens.exe`
+beside it (an exact name wins). So when `uname -s` gives `MINGW*`, `MSYS*` or `CYGWIN*`, the `sh` launcher hands over
+at once with `exec "<its folder>/unilens.exe" "$@"`, before anything else; Git Bash passes a JSON argument whole.
+In the PowerShell tool `unilens` resolves to `unilens.exe`, but Windows PowerShell 5.1 drops the quotes inside a JSON
+argument, so the skill sends Claude to the Bash tool on Windows.
 
 **Where the executable comes from.** The launcher runs the first of: `$UNILENS_BIN` (when it is set but not the
-executable, that is the error, and nothing else is tried); `~/.unilens/bin/unilens`; `unilens` on `PATH` (never a copy
-of the launcher, which it recognizes by the word `__fetch-worker` in the file, so that another plugin version's `bin/`
-on `PATH` does not run its own release; and a launcher started by another launcher does not search `PATH` again); the
+executable, that is the error, and nothing else is tried); `~/.unilens/bin/unilens` (on Windows
+`%USERPROFILE%\.unilens\bin\unilens.exe`); `unilens` on `PATH` (never a copy of the launcher, which it recognizes by
+the word `__fetch-worker` in the file, so that another plugin version's `bin/` on `PATH` does not run its own
+release; and a launcher started by another launcher does not search `PATH` again); the
 release build of the plugin's version in the plugin's data folder; a download of that build; the newest other release
 build there. A build of the user's own always wins, and while one is found nothing is downloaded, so a computer with
 `scripts/install.sh` never downloads. `UNILENS_USE_RELEASE=1` skips `~/.unilens/bin` and `PATH`, to try the release path
 on such a computer.
 
-**The install.sh guard.** `scripts/install.sh` replaces `~/.unilens/bin` in steps: it moves the folder to `bin.old`,
-copies the new build into `bin`, marks it with `.unilens-install` and removes `bin.old`. A session that started in
-between would find no executable and download 40 MB. So while `bin` or `bin.old` exists without a complete build (a
+**The install.sh guard.** `scripts/install.sh` replaces `~/.unilens/bin` in steps (and `scripts/install.ps1` replaces
+`%USERPROFILE%\.unilens\bin` the same way): it moves the folder to `bin.old`, copies the new build into `bin`, marks it
+with `.unilens-install` and removes `bin.old`. A session that started in between would find no executable and
+download 40 MB. So while `bin` or `bin.old` exists without a complete build (a
 runnable `unilens`, and the mark while `bin.old` exists), the launcher polls once a second until 10 seconds after it
 started; `mcp` stops at its download wait (below) when that is shorter, because both count against Claude Code's start
 limit. The hook and `unilens launcher` do not wait: install.sh stops every daemon before the swap, so the hook would
@@ -239,8 +330,9 @@ or `[::1]` (tests). The platform comes from `UNILENS_RID`, else from `uname`; a 
 on a Mac with `hw.optional.arm64` the launcher still takes `osx-arm64`. Linux with musl is `linux-musl-<arch>`, for
 which no build is published: `getconf GNU_LIBC_VERSION` fails there, and `ldd --version` names musl or `/lib/ld-musl-*`
 exists. A system whose `getconf` knows glibc is glibc even with musl's loader installed, as Debian's `musl` package
-does. Other systems, such as Git Bash on Windows, have no platform: the hook stays silent and `mcp` serves the stand-in.
-Releases added no hook and no server entry, so native Windows starts the plugin as before.
+does. Other systems have no platform: the hook stays silent and `mcp` serves the stand-in. From 0.2.0 a release also
+holds `unilens-X.Y.Z-<rid>.zip` for `win-x64` and `win-arm64`, with the same single folder; the Windows launcher takes
+the platform from `IsWow64Process2`, since the launcher may run as emulated x64 on an Arm64 computer.
 
 **Data layout.** The data folder is `CLAUDE_PLUGIN_DATA` (`~/.claude/plugins/data/unilens-unilens`), which Claude Code
 exports to plugin servers and hooks and keeps across plugin updates. The Bash tool does not get it; there the launcher
@@ -255,7 +347,9 @@ and the folder is `${CLAUDE_CONFIG_DIR:-~/.claude}/plugins/data/<id>`. It holds:
 - `lock/`, with the line `<pid> <epoch>` in `lock/owner`, while a download runs, and `lock.break/` while a process
   removes a stale lock;
 - `tmp.<pid>/` of a running download and `trash.<pid>/` of a removal;
-- `last-failure`: `<epoch> <version>-<rid> <class> <reason>`.
+- `last-failure`: `<epoch> <version>-<rid> <class> <reason>`;
+- on Windows, `launcher\unilens.exe`: the copy of the launcher that runs the worker (see The Windows launcher),
+  replaced through a file `launcher\tmp.<pid>` when it differs from the plugin's launcher.
 
 **Worker and lock.** A download runs in a detached worker, `/bin/sh <launcher> __fetch-worker <pid>` under `nohup`,
 started from a subshell that exits at once, in a session of its own (`setsid`, or perl's `POSIX::setsid` on macOS, which
@@ -263,7 +357,8 @@ has no `setsid` command), with its standard streams closed. So it outlives the p
 that process's group or children, as when the Bash tool stops a command, and Claude Code never waits for it. The
 starting launcher takes the lock with `mkdir` and writes its own pid as the owner; the worker, given that pid, replaces
 it with its own, and exits when the lock names another process, which then downloads itself. So of several sessions that
-start together one downloads and the others wait for the marker. A lock is stale when its owner's pid is dead, when the
+start together one downloads and the others wait for the marker. A lock is stale when its owner's pid is dead (on
+Windows, which reuses pids quickly, also when that pid now names a process created after the owner line), when the
 owner line is older than 30 minutes, or when it has no owner line and is older than 2 minutes (one without an owner line
 is being taken at that moment). A stale lock is removed under a second lock, `lock.break`, by one process at a time
 after it has checked again that the lock is stale; then whoever creates `lock` first takes it over, also a command that
@@ -329,7 +424,8 @@ files cannot change, and GitHub attests them (`gh release verify-asset`). The Re
 only when the plugin's version changes. Whoever can publish a release in the repository can also change the launcher, so
 the launcher and the builds share one root of trust. No Developer ID signature or notarization is needed: the SDK signs
 the apphost ad hoc, which Apple silicon accepts for files without a quarantine attribute, and neither curl nor the piped
-unpack adds one.
+unpack adds one. The Windows launcher and builds are not signed either, so Windows does not run them while Smart App
+Control is on. The `curl.exe` of Windows adds no Mark of the Web, which SmartScreen checks.
 
 **The stand-in.** Without an executable, `hook` exits 0 silently. Any other command writes one line `unilens: <problem>`
 on stderr; `mcp` then serves as a stand-in MCP server written in `sh` until stdin closes, and the rest exit 127. The
@@ -343,26 +439,67 @@ answer, as a notification. Failing instead would make Claude Code skip the serve
 `unilens mcp`).
 
 **Reserved commands.** The launcher handles `launcher` (diagnostics; it never downloads), `launcher fetch` (download
-now; exit code 0, 1 or 2) and `__fetch-worker` before any lookup. The executable must never define commands with these
-names.
+now; exit code 0, 1 or 2), `__fetch-worker` and, on Windows, `__fetch-starter` before any lookup. The executable must
+never define commands with these names.
+
+**The Windows launcher.** `bin/unilens.exe` is a port of the `sh` launcher (`src/Unilens.Launcher`) with the same
+lookup, variables, budgets, lock, data folder, messages, cooldown and stand-in. It targets .NET Framework 4.8, which
+Windows 10 and 11 include, so it needs nothing installed and no Git Bash. It is built deterministically with a pinned
+compiler (the `Microsoft.Net.Compilers.Toolset` package, never the SDK's, which `global.json` lets roll forward) and
+committed; CI rebuilds it and compares the bytes (`scripts/check-launcher-exe.ps1`). The SDK's code-style analyzers
+follow the SDK's Roslyn: once that is newer than the pinned compiler, the compiler skips them with warning CS9057,
+which the launcher's project does not treat as an error, so a newer SDK still builds the solution. Where it differs:
+
+- **It runs the build as a child and waits.** Windows has no `exec`, and Claude Code ends the server or the hook when
+  the launcher exits, also after it handed its standard handles to the build (measured, in the desktop app and the
+  CLI). So the launcher creates the build with only its three standard handles inherited (an explicit handle list)
+  and `UNILENS_LAUNCHER=1`, ignores Ctrl+C, which reaches the build too, and exits with the build's exit code. It
+  stays alive for the whole session for the server and for each hook call. While it runs, `unilens.exe` in the plugin
+  folder cannot be replaced or deleted, though it can be renamed. A build Windows refuses to start (such as under
+  Smart App Control) gets the line `cannot start <path>: <error>`; `mcp` then serves the stand-in, the hook exits 0 and
+  other commands exit 126.
+- **Lookup.** `unilens.exe` on `PATH` is never this file or another launcher copy, recognized by the product name
+  `Unilens launcher`. The install guard watches `%USERPROFILE%\.unilens\bin`; `mcp` waits for it at most 10 seconds and
+  no longer than its download budget, the hook not at all.
+- **The worker.** It runs as `__fetch-worker <pid> <plugin folder>`, started through a starter,
+  `__fetch-starter <pid> <plugin folder>`, that creates it detached (no inherited handle, no console, a process group
+  of its own, out of the job where the job allows it) and exits at once with 0 or the Win32 error, so the launcher
+  knows whether the worker started; a failure is `cannot start the download: <reason>`. Both run from the copy
+  `launcher\unilens.exe` in the data folder, since a download can outlive the session by many minutes and a program
+  that runs from the plugin's folder keeps Claude Code from replacing that plugin version. When the copy is in use by
+  another launcher version or cannot be made, they run from the plugin's folder.
+- **Download and unpack.** `curl.exe` from `System32` (Windows 10 1803 and later), the SHA-256 in .NET, and
+  `ZipArchive`. The archive must hold exactly the folder `unilens-X.Y.Z-<rid>/` of plain files and folders with
+  `unilens.exe` in it: no `..`, no rooted name, no device name, no `:` stream and no link.
+- **Cleanup** lists the image paths of running processes (`QueryFullProcessImageNameW`) instead of `ps`, and removes
+  nothing when it cannot list them.
 
 A marketplace added from a local folder loads the plugin in place, so changes apply at the next session or
 `/reload-plugins`; a marketplace served from git loads a copy that changes only with `version` in
 `plugin/.claude-plugin/plugin.json`, which is kept equal to the Unilens version. That version also names the release
 the launcher downloads, so a version change reaches users only through a release: the `vX.Y.Z` tag is built,
 published and verified on GitHub before `master` names the version ([development.md](development.md#making-a-release)).
-`scripts/test-launcher.sh` tests the launcher's paths against fake releases.
+`scripts/test-launcher.sh` tests the launcher's paths against fake releases, and `scripts/test-launcher.ps1` those of
+the Windows launcher.
 
 ### Other commands
 
 - `unilens status`: the daemons in `instances/`, each pinged over its socket (pid, version, state, uptime). A
-  daemon that holds its lock without answering is `not answering`; an instance file whose lock is free is `stale`.
+  daemon that holds its lock without answering is `not answering`, or `stopping` when its instance file says so; an
+  instance file whose lock is free is `stale`. A problem of the state root or the sockets (see Files) goes to stderr.
 - `unilens stop [--all] [--project <path>]`: stops the daemon of the current (or given) project, or all, and
   waits until it has exited. A stale instance file is removed.
 - `unilens call <tool> [<json arguments>] [--project <path>] [--timeout <seconds>]`: calls one tool through the
   daemon (starting it if needed) and prints its text; exit code 1 when the tool reports an error. A
   debugging aid and the simplest way to script Unilens.
 - `unilens version`.
+- `unilens __start-daemon --project <root>`: the hidden starter of The daemon on Windows.
+
+On Windows, standard output and standard error are UTF-8 without a byte order mark when they are redirected (a pipe
+or a file, as for the hook, the proxy and a captured `unilens call`), whatever the console's code page; output to a
+console is left to the console. Windows PowerShell 5.1 in a console with an OEM code page decodes a native program's
+output with that code page, so `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)` is needed there to read
+non-ASCII text.
 
 ## Project model (Unity)
 
@@ -481,7 +618,13 @@ Each source project gets:
 
 Analyzer assemblies are loaded once per daemon and shared between projects, with one load context per folder: a
 generator at a new path (a package or the editor upgraded while the daemon runs) runs its own code, not the
-same-named assembly from the old path.
+same-named assembly from the old path. On Windows each assembly is loaded from a copy of its bytes, read through the
+shared readers (see Reads), not from its path: a load context that is not collectible keeps a file it loaded by path
+mapped until the process ends, and Windows refuses to replace or delete a mapped file, so Unity could not update or
+remove a package that ships an analyzer, and Unilens could not be reinstalled while a daemon runs. There
+`Assembly.Location` is empty for analyzers; an analyzer that reads it gets no folder. Roslyn's own
+`AnalyzerFileReference` still opens each file briefly (sharing reads only) when it first lists the analyzers. macOS
+and Linux can replace and delete a mapped file, so assemblies load by path there.
 
 ## Workspace and changes
 
@@ -492,7 +635,10 @@ subclass of `Workspace`, not `AdhocWorkspace` (sealed in Roslyn 5): it accepts e
 - **Metadata reference cache.** One `MetadataReference` per assembly path and timestamp, shared by all
   projects (Unity's ~250 engine and framework assemblies appear in every project). After each model load the
   assemblies no project references any more are dropped, so an editor or package upgrade does not keep the old
-  images in memory.
+  images in memory. Each image is read whole into memory through the shared readers and the file is closed, so no
+  assembly file stays open or mapped. Reading while Unity writes can give a torn image: its identity then fails to
+  read, and the previous reference stays until the next change. A `.xml` documentation file is read the same way,
+  when a symbol's documentation is first asked for.
 - **File watcher.** `FileSystemWatcher`s on `Assets/`, `Packages/` and `ProjectSettings/` (recursive), the
   project root (non-recursive, for `.sln` and `.csproj`), `Library/ScriptAssemblies/` (non-recursive) and
   `Library/` for the appearance of `ScriptAssemblies` only. A folder that does not exist yet (a fresh clone,
@@ -501,7 +647,22 @@ subclass of `Workspace`, not `AdhocWorkspace` (sealed in Roslyn 5): it accepts e
   for `.sln` and `.csproj`), and while borrowing also the donor's `Library/ScriptAssemblies/`: when Unity
   regenerates the donor's files the worktree reloads, and when it writes the worktree's own, the model switches to
   them; a folder newly watched has its files compared at once, since its events before the watch were missed. Events only mark paths dirty; nothing is applied from the watcher thread. A buffer overflow marks
-  everything dirty.
+  everything dirty. A folder's own Changed event is dropped: it reports the folder's metadata, which on Windows changes
+  with every file created, deleted or renamed in it, and those files raise events of their own.
+  - A watcher follows the folder it was created on, not its path. So a watched folder that its parent's watcher
+    reports created, deleted or renamed (Unity deletes and creates `Library/ScriptAssemblies/` again) gets a new
+    watcher at the next sync, which counts it as newly watched and compares its assemblies.
+  - On Windows a watcher stops for good after any error but an overflow. One whose folder is gone at that moment is
+    watched again once the folder exists; one that stopped on a folder that still exists (a share that refuses change
+    notification) stays stopped after one warning and a full rescan, since a new one would fail the same way at every
+    sync.
+  - On Windows a watcher holds its folder open, and where a deleted folder lingers until its last handle closes,
+    Unity could not create `Library/ScriptAssemblies/` again. So there `ScriptAssemblies` gets no watcher of its own:
+    the watcher of `Library/` includes subfolders and keeps only the events of `ScriptAssemblies` and the files
+    directly in it, and an overflow of it marks only the assemblies there. That also leaves `Library/` free to be
+    renamed. macOS and Linux keep two non-recursive watchers, since inotify costs one watch per folder.
+  - The watchers on the project root and `Assets/` keep the project folder, and every folder above it, from being
+    renamed or moved on Windows while a daemon runs (`unilens stop` first); deleting them works.
 - **Large batches.** A sync of at least 100 changed paths (a branch switch, a pull, a stash) also compares every
   script and assembly definition under `Assets/` and `Packages/`, every document and model file the workspace
   knows, and the scripts it could not place, with the disk. Such batches name folders as often as files, so this
@@ -543,20 +704,30 @@ subclass of `Workspace`, not `AdhocWorkspace` (sealed in Roslyn 5): it accepts e
   operation again), and so is a change to a file that changed on disk since the workspace read it, even when no
   request has synced it yet (the user saved it while the change was being prepared). Otherwise every changed
   document is written with its original encoding and byte order mark, with line endings from `end_of_line` (or
-  the file's own dominant line ending when unset) and a final newline as `insert_final_newline` says (`false`
-  removes it; unset keeps what the file had). A file without a byte order mark that is not valid UTF-8 (a legacy
-  code page) is read and written as Latin-1, which keeps every byte the change does not touch; a character it
-  cannot hold fails that file. A file is written to a temporary file next to it that then replaces it, so a
-  failure never leaves it truncated. Moves and deletes take the `.meta` along (a script whose `.meta` cannot
-  follow is moved back), and a moved script changes project when Unity's rules put it into another assembly.
-  The workspace then holds exactly the written text, so the watcher event that follows is a no-op. A file that
-  cannot be written, moved or deleted is reported and left as it was, on disk and in the workspace; the text of
-  a document whose move was refused is never written to the move's target. While a git worktree borrows project
+  the file's own dominant line ending when unset, and `\n` for a file without line breaks, never the platform's)
+  and a final newline as `insert_final_newline` says (`false` removes it; unset keeps what the file had). A file
+  without a byte order mark that is not valid UTF-8 (a legacy code page) is read and written as Latin-1, which
+  keeps every byte the change does not touch; a character it cannot hold fails that file. A file is written to a
+  temporary file next to it that then replaces it, so a failure never leaves it truncated. Windows refuses that
+  replacement while another program has the file open (an editor, a scanner); the file is then written in place,
+  as an editor would. Moves and deletes take the `.meta` along (a script whose `.meta` cannot follow is moved
+  back), and a moved script changes project when Unity's rules put it into another assembly. The workspace then
+  holds exactly the written text, so the watcher event that follows is a no-op. A file that cannot be written,
+  moved or deleted is reported and left as it was, on disk and in the workspace; the text of a document whose move
+  was refused is never written to the move's target. While a git worktree borrows project
   files, a change that would write, create, move or delete any file (or its `.meta`) outside the worktree's project
   root, also through a symbolic link, or in another working tree of the repository nested in the root (a worktree
   made inside this one, which may be the donor, its `Library/` included), is refused as a whole before anything is
   written: the donor is never changed.
 - **Reads.** Roslyn solutions are immutable, so any number of requests read the current snapshot at once.
+- **Shared reads.** Every read of a project file (sources, project files, assets, `.meta` files, git files,
+  `unilens.json`, package sources, assemblies and analyzers) goes through `SharedFiles`, which lets other programs read,
+  write, rename and delete the file meanwhile (`FileShare.ReadWrite | FileShare.Delete`). On Windows a file that a
+  process has open cannot be deleted, moved aside, replaced or rewritten unless that process shares it, and the .NET
+  readers share reading only, so git, Unity or an editor would fail during a scan. With these readers deleting, moving
+  aside, writing in place, `ReplaceFile` and a POSIX rename all succeed (measured); a save with `MoveFileEx` over an
+  open file fails whatever the reader shares, so readers keep files open no longer than one read. A read cut short by
+  a writer fails rather than give part of the file; a source file is then read again shortly.
 
 ## Unity asset index
 
@@ -652,6 +823,12 @@ location of a symbol for output.
 
 - Plain text, one result per line: `Assets/Scripts/Foo.cs:42:13  <line text>`.
 - Paths relative to the project root, forward slashes, 1-based lines and columns.
+- Paths in arguments may be relative to the project root or absolute (`PathUtilities.ToFullPath`). On Windows they
+  may also use the spellings of Git Bash and WSL (`/c/Users/…`, `/mnt/c/Users/…`), `\\?\`, 8.3 short names, either
+  slash and any case; a path starting with a single `\` lies on the drive of the folder it is relative to, not the
+  current drive. The same rule applies to `--project`, the hook's `file_path` and `cwd`, and the paths in git's
+  worktree files; `CLAUDE_PROJECT_DIR` gets the Git Bash and WSL conversion. `/C:/…` and `/cygdrive/c/…` are not
+  converted.
 - Every list has a limit (parameter `limit`, sensible default) and ends with `… and N more` when cut.
 - Errors are results, not exceptions: an unknown symbol returns a short explanation and candidates, a name that
   differs only in case first and types before members.
@@ -693,7 +870,10 @@ snapshot, check the result for new compiler errors, and write it with `ProjectSe
 change list in a result pairs tokens of the old and new text when their counts match (renames, formatting) and
 falls back to a line diff otherwise. `organize_usings` and `format_document` (feature `Features/Formatting`)
 use the compiler's unused-using diagnostics in every project that compiles a file and Roslyn's formatter with
-the file's `.editorconfig`.
+the file's `.editorconfig`. Without `end_of_line`, the formatter writes the line breaks it creates or rewrites with
+the platform's line ending (`\r\n` on Windows), so they are changed to the file's one line ending (`\n` when it has
+none) before the change list is made; otherwise a preview would point at the line before each changed one. A file that
+mixes line endings is left to the writer.
 
 
 - **Renaming a type** whose file is named after it renames the file and its `.meta` together, so the GUID and
@@ -753,19 +933,26 @@ src/Unilens.Core/          Roslyn, project model, workspace, features (no MCP de
   Modules/                 IUnilensModule, IUnilensBackgroundTask, service registration
   Features/<Feature>/      feature services: Navigation, Diagnostics, Refactoring, Formatting, Assets
 src/Unilens/               the `unilens` executable: commands, daemon, proxy, hook, MCP tools
+src/Unilens.Launcher/      the Windows launcher (.NET Framework 4.8), built into the committed plugin/bin/unilens.exe
 tests/Unilens.Core.Tests/  tests on small Unity-like fixture projects (Fixtures/, Infrastructure/FixtureProject),
                            Integration/ for services composed as the daemon composes them, and Daemon/ and Proxy/
                            for the daemon client and the stdio proxy against fake daemon sockets
-plugin/                    Claude Code plugin (launcher, MCP server, hook, skill) for distribution
+plugin/                    Claude Code plugin (launchers, MCP server, hook, skill) for distribution
 .claude-plugin/            the marketplace that lists the plugin
-.github/workflows/         ci.yml: tests, launcher tests, package and install, shellcheck on every push;
-                           release.yml: a vX.Y.Z tag builds, publishes and verifies the release archives
+.github/workflows/         ci.yml: tests, launcher tests, package and install, shellcheck on every push, on macOS,
+                           Linux and Windows; release.yml: a vX.Y.Z tag builds, publishes and verifies the release
+                           archives
 .github/dependabot.yml     monthly updates of the pinned actions
 scripts/install.sh         self-contained Release build installed into ~/.unilens/bin
+scripts/install.ps1        the same on Windows, into %USERPROFILE%\.unilens\bin
 scripts/package.sh         the release archive of one platform in dist/, installed with check-install.sh
+scripts/package.ps1        the zip of one Windows platform in dist\, installed with check-install.ps1
 scripts/check-install.sh   installs a release through the launcher in a scratch environment and runs it
+scripts/check-install.ps1  the same with the Windows launcher
 scripts/check-release.sh   versions, repository, tag and CHANGELOG section of a release; its release notes
-scripts/test-launcher.sh   the launcher against fake releases served from 127.0.0.1
+scripts/test-launcher.sh   the sh launcher against fake releases served from 127.0.0.1
+scripts/test-launcher.ps1  the Windows launcher against fake releases served from 127.0.0.1 and file://
+scripts/check-launcher-exe.ps1  rebuilds the Windows launcher and compares it with plugin/bin/unilens.exe
 THIRD-PARTY-NOTICES.md     licenses of the components in a release archive
 docs/                      this documentation
 ```
