@@ -4,7 +4,7 @@ using Unilens.Instances;
 
 namespace Unilens.Tests.Daemon;
 
-/// <summary>Stopping a daemon that cannot be reached, by its lock and its instance file.</summary>
+/// <summary>Starting a daemon, and stopping one that cannot be reached, by its lock and its instance file.</summary>
 public sealed class DaemonClientTests : IDisposable
 {
     private readonly string _folder = Directory.CreateTempSubdirectory("ulc-").FullName;
@@ -19,6 +19,35 @@ public sealed class DaemonClientTests : IDisposable
     }
 
     public void Dispose() => Directory.Delete(_folder, recursive: true);
+
+    [Fact]
+    public void StartsTheDaemonInItsStateRootWithThatRootAsAnAbsoluteHome()
+    {
+        ProcessStartInfo? startInfo = _client.CreateDaemonStartInfo();
+
+        Assert.NotNull(startInfo);
+        Assert.Equal(_paths.StateRoot, startInfo.WorkingDirectory);
+        Assert.Equal(_paths.StateRoot, startInfo.Environment[InstancePaths.HomeVariable]);
+        Assert.Equal<string>(["daemon", "--project", _client.Identity.ProjectRoot], startInfo.ArgumentList.TakeLast(3));
+    }
+
+    [Theory]
+    [InlineData("state", "")]
+    [InlineData("", "")]
+    [InlineData("", "/home//user")]
+    public void HandsTheDaemonAHomeThatNamesTheClientsStateRoot(string home, string profile)
+    {
+        // A relative UNILENS_HOME, a home folder that is unknown or not normalized: the daemon, started in another
+        // folder, must still find the client's state root and hash it into the same socket name.
+        InstancePaths client = new(InstancePaths.ResolveStateRoot(home, profile), _paths.SocketDirectory);
+        ProcessStartInfo startInfo = new DaemonClient(_client.Identity, client).CreateDaemonStartInfo()!;
+
+        string daemonRoot = InstancePaths.ResolveStateRoot(startInfo.Environment[InstancePaths.HomeVariable], profile);
+
+        Assert.True(Path.IsPathFullyQualified(startInfo.WorkingDirectory), startInfo.WorkingDirectory);
+        Assert.Equal(client.StateRoot, daemonRoot);
+        Assert.Equal(client.HomeKey, new InstancePaths(daemonRoot, _paths.SocketDirectory).HomeKey);
+    }
 
     [Fact]
     public async Task RemovesAStaleInstanceFileWithoutTouchingTheProcessThatReusedItsPid()

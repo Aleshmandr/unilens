@@ -52,17 +52,16 @@ public sealed class InstancePaths
     }
 
     /// <summary>Paths from the environment: <c>UNILENS_HOME</c> or <c>~/.unilens</c>, and the user's socket folder.</summary>
-    public static InstancePaths Default
-    {
-        get
-        {
-            string? home = Environment.GetEnvironmentVariable(HomeVariable);
-            string stateRoot = !string.IsNullOrWhiteSpace(home)
-                ? Path.GetFullPath(home)
-                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".unilens");
-            return new InstancePaths(stateRoot, DefaultSocketDirectory());
-        }
-    }
+    public static InstancePaths Default => new(
+        ResolveStateRoot(Environment.GetEnvironmentVariable(HomeVariable), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)),
+        DefaultSocketDirectory());
+
+    /// <summary>
+    /// The state root for a value of <c>UNILENS_HOME</c> and the user's home folder, always a full path: a client hands it
+    /// to the daemon it starts as <c>UNILENS_HOME</c>, and both must hash the same spelling into the home key.
+    /// </summary>
+    internal static string ResolveStateRoot(string? home, string userProfile) =>
+        Path.GetFullPath(!string.IsNullOrWhiteSpace(home) ? home : Path.Combine(userProfile, ".unilens"));
 
     /// <summary>The state root.</summary>
     public string StateRoot { get; }

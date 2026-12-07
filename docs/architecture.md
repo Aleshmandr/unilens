@@ -65,7 +65,10 @@ connections over a local socket. Every connection is an independent MCP server i
   another user, who could otherwise replace the socket and read every request. The home key (the first 8 hex
   characters of the SHA-256 of the state root) keeps daemons of different state roots apart, so a development build
   with its own `UNILENS_HOME` never reaches or replaces the installed daemon's socket.
-- **Startup.** The daemon detaches from the starting terminal (`setsid`), takes the lock, checks the socket folder,
+- **Startup.** The client starts the daemon with the state root as its working directory and as an absolute
+  `UNILENS_HOME`, so a relative `UNILENS_HOME` names one folder for both, and the daemon holds no project folder as
+  its working directory (Windows cannot rename or delete one, which `git worktree remove` needs). The daemon detaches
+  from the starting terminal (`setsid`), takes the lock, checks the socket folder,
   opens the socket (refusing to replace one that another process listens on), writes the instance file, and only
   then starts loading the workspace in the background. A daemon that finds the lock taken exits with code 0; one
   that fails exits with code 1 after writing the reason to its log (its standard streams go nowhere). The client

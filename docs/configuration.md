@@ -83,7 +83,7 @@ tool call starts a daemon with the new settings).
 
 | Variable | Meaning |
 |---|---|
-| `UNILENS_HOME` | The state folder for instance files and logs. Default: `~/.unilens`. |
+| `UNILENS_HOME` | The state folder for instance files and logs. Default: `~/.unilens`. A relative path is taken from the current directory of each `unilens` command, so `unilens status` or `unilens stop` run from another folder look in another state folder; prefer an absolute path. |
 | `UNILENS_LOG_LEVEL` | The daemon's log level: `Trace`, `Debug`, `Information` (default), `Warning`, `Error`. |
 
 Logs are in `<state folder>/logs/<instance id>.log`; `unilens status` shows the instance ids.

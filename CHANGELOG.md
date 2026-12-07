@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A relative `UNILENS_HOME` names the same folder for a daemon as for the command that started it. The daemon ran in
+  the project folder and took the path from there, so it kept its state in a folder inside the project, and a client
+  started from another folder (`unilens call --project`, a session opened above the project) never reached it. The
+  daemon now runs in its state folder and gets that folder as an absolute `UNILENS_HOME`.
 - A daemon stops in a fraction of a second again while Claude Code sessions are connected. Claude Code from 2.1.292
   holds an MCP `subscriptions/listen` request open for the whole session, and the daemon waited for it as for a tool
   call still running, so every `unilens stop`, upgrade and install took 10 seconds more for each daemon in use.

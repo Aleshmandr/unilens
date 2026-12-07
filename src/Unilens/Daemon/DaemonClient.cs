@@ -253,6 +253,42 @@ internal sealed class DaemonClient
     /// <summary>Starts <c>unilens daemon --project &lt;root&gt;</c> detached from this process's standard streams.</summary>
     public Process? StartDaemon()
     {
+        ProcessStartInfo? startInfo = CreateDaemonStartInfo();
+        if (startInfo is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            // The working directory must exist before the daemon starts; the daemon creates the rest of the state root.
+            Directory.CreateDirectory(Paths.StateRoot);
+            Process? process = Process.Start(startInfo);
+            if (process is null)
+            {
+                return null;
+            }
+
+            // The daemon never uses its standard streams; closing our ends detaches it from this process.
+            process.StandardInput.Close();
+            process.StandardOutput.Close();
+            process.StandardError.Close();
+            return process;
+        }
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// How <see cref="StartDaemon"/> starts the daemon; <c>null</c> when this process's path is unknown. The daemon runs
+    /// in the state root, with that root as an absolute <c>UNILENS_HOME</c>: a relative one would otherwise resolve
+    /// against the daemon's working directory instead of the client's, and on Windows a process's working directory
+    /// cannot be renamed or deleted, as a project folder (a worktree) may need to be.
+    /// </summary>
+    internal ProcessStartInfo? CreateDaemonStartInfo()
+    {
         string? processPath = Environment.ProcessPath;
         if (processPath is null)
         {
@@ -266,8 +302,9 @@ internal sealed class DaemonClient
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true,
-            WorkingDirectory = Identity.ProjectRoot,
+            WorkingDirectory = Paths.StateRoot,
         };
+        startInfo.Environment[InstancePaths.HomeVariable] = Paths.StateRoot;
 
         // Under "dotnet unilens.dll" the process is the host; pass the application assembly first.
         if (Path.GetFileNameWithoutExtension(processPath).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
@@ -278,24 +315,7 @@ internal sealed class DaemonClient
         startInfo.ArgumentList.Add("daemon");
         startInfo.ArgumentList.Add("--project");
         startInfo.ArgumentList.Add(Identity.ProjectRoot);
-        try
-        {
-            Process? process = Process.Start(startInfo);
-            if (process is null)
-            {
-                return null;
-            }
-
-            // The daemon never uses its standard streams; closing our ends detaches it from this process.
-            process.StandardInput.Close();
-            process.StandardOutput.Close();
-            process.StandardError.Close();
-            return process;
-        }
-        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
-        {
-            return null;
-        }
+        return startInfo;
     }
 
     /// <summary>Reads a UTF-8 line reply as text, for diagnostics.</summary>
