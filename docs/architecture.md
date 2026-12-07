@@ -101,9 +101,11 @@ connections over a local socket. Every connection is an independent MCP server i
   disappears (a cleaned temporary folder; checked every 5 seconds), since no client could reach it while it kept
   the lock. It stops accepting connections, answers no new request (they are not run, so they are safe to send
   again), and waits up to 10 seconds for the requests in flight to send their answers before it closes the
-  connections, so a refactoring that is writing files reports what it wrote. A write that has started is never
-  cut off: once the workspace holds the change, the files are written whatever happens to the request, and the
-  daemon waits up to 60 seconds for it before it exits. Then it removes the instance file (when the file still
+  connections, so a refactoring that is writing files reports what it wrote. It does not wait for a
+  `subscriptions/listen` request: a client of MCP 2026-07-28 (Claude Code from 2.1.292) holds one open for
+  notifications as long as it is connected, and it is answered only when the connection closes. A write that has
+  started is never cut off: once the workspace holds the change, the files are written whatever happens to the
+  request, and the daemon waits up to 60 seconds for it before it exits. Then it removes the instance file (when the file still
   names its own pid) and the socket, and releases the lock; the empty lock file stays for the next daemon.
 - **Configuration.** `unilens.json` is read once at startup. When it changes, the daemon logs that a restart
   (`unilens stop`) is needed; the next client starts a daemon with the new settings.

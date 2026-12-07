@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A daemon stops in a fraction of a second again while Claude Code sessions are connected. Claude Code from 2.1.292
+  holds an MCP `subscriptions/listen` request open for the whole session, and the daemon waited for it as for a tool
+  call still running, so every `unilens stop`, upgrade and install took 10 seconds more for each daemon in use.
 - `find_references` no longer depends on the daemon for uses through a framework member: Unity compiles runtime and
   editor assemblies against different framework assemblies (`netstandard.dll`, `mscorlib.dll` with a facade), and
   the uses in a project that does not depend on the symbol's own project were found only when Roslyn happened to walk

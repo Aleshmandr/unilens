@@ -9,7 +9,8 @@ namespace Unilens.Daemon;
 /// <summary>
 /// The requests the daemon's MCP servers have received and not yet answered, across connections. When the daemon stops
 /// it stops taking requests and waits for these to be answered before it closes the connections, so a refactoring that
-/// is writing files still reports what it wrote.
+/// is writing files still reports what it wrote. A <c>subscriptions/listen</c> request is not counted: it is answered only
+/// when its connection closes.
 /// </summary>
 internal sealed class InFlightRequests
 {
@@ -28,6 +29,10 @@ internal sealed class InFlightRequests
         {
             switch (context.JsonRpcMessage)
             {
+                case JsonRpcRequest { Method: RequestMethods.SubscriptionsListen }:
+                    // A client holds it open for notifications until the connection closes (MCP 2026-07-28): no work to
+                    // wait for, and every stop would otherwise wait out the whole drain.
+                    break;
                 case JsonRpcRequest request:
                     if (_draining)
                     {

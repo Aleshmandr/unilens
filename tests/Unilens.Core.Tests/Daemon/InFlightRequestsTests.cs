@@ -1,5 +1,7 @@
 using System.IO.Pipes;
+using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
+using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -68,6 +70,56 @@ public sealed class InFlightRequestsTests
         await serverStopping.CancelAsync();
         CallToolResult result = await slowCall.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
         Assert.Equal("written", ((TextContentBlock)result.Content[0]).Text);
+        await Task.WhenAny(serving, Task.Delay(TimeSpan.FromSeconds(5), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task DrainDoesNotWaitForAnOpenSubscriptionsListen()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        McpServerTool tool = McpServerTool.Create(() => "done", new McpServerToolCreateOptions { Name = "tool" });
+        McpServerOptions options = new() { ToolCollection = [tool] };
+        InFlightRequests requests = new();
+        requests.Track(options);
+
+        using AnonymousPipeServerStream toServer = new(PipeDirection.Out);
+        using AnonymousPipeClientStream serverInput = new(PipeDirection.In, toServer.ClientSafePipeHandle);
+        using AnonymousPipeServerStream fromServer = new(PipeDirection.Out);
+        using AnonymousPipeClientStream clientInput = new(PipeDirection.In, fromServer.ClientSafePipeHandle);
+        using CancellationTokenSource serverStopping = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        await using McpServer server = McpServer.Create(new StreamServerTransport(serverInput, fromServer), options, NullLoggerFactory.Instance);
+        Task serving = server.RunAsync(serverStopping.Token);
+        await using McpClient client = await McpClient.CreateAsync(
+            new StreamClientTransport(toServer, clientInput, NullLoggerFactory.Instance),
+            loggerFactory: NullLoggerFactory.Instance,
+            cancellationToken: cancellationToken);
+        TaskCompletionSource acknowledged = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using IAsyncDisposable handler = client.RegisterNotificationHandler(
+            NotificationMethods.SubscriptionsAcknowledgedNotification,
+            (_, _) =>
+            {
+                acknowledged.TrySetResult();
+                return ValueTask.CompletedTask;
+            });
+
+        // Claude Code opens one as soon as it has connected, and keeps it open for the whole session.
+        using CancellationTokenSource listening = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        SubscriptionsListenRequestParams listenParams = new() { Notifications = new() { ToolsListChanged = true } };
+        Task<JsonRpcResponse> listen = client.SendRequestAsync(
+            new JsonRpcRequest
+            {
+                Method = RequestMethods.SubscriptionsListen,
+                Params = JsonSerializer.SerializeToNode(listenParams, McpJsonUtilities.DefaultOptions),
+            },
+            listening.Token);
+        await acknowledged.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+
+        Assert.True(await requests.DrainAsync(TimeSpan.FromSeconds(10)).WaitAsync(TimeSpan.FromSeconds(2), cancellationToken));
+        Assert.False(listen.IsCompleted);
+
+        await listening.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => listen);
+        await serverStopping.CancelAsync();
         await Task.WhenAny(serving, Task.Delay(TimeSpan.FromSeconds(5), CancellationToken.None));
     }
 }
