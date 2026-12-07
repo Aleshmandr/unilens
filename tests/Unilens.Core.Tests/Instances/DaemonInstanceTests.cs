@@ -348,7 +348,7 @@ public sealed class DaemonInstanceTests
     }
 
     [Fact]
-    public async Task ReadsAnInstanceFileThatAnotherProgramHoldsAndReplacesItOnceThatProgramLetsGo()
+    public void ReadsAnInstanceFileThatAnotherProgramHoldsAndReplacesItOnceThatProgramLetsGo()
     {
         string folder = Directory.CreateTempSubdirectory("unilens-instance-").FullName;
         try
@@ -362,14 +362,16 @@ public sealed class DaemonInstanceTests
             FileStream holder = new(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
             Assert.Equal(first, InstanceInfo.Read(path));
 
-            // Windows refuses to rename over a file that is open, so the daemon tries again until the holder lets go.
-            Task release = Task.Run(async () =>
+            // Windows refuses to rename over a file that is open, so the daemon tries again until the holder lets go. On a
+            // thread of its own: in a busy test run the thread pool may not get to it within the second the writer tries for.
+            Thread release = new(() =>
             {
-                await Task.Delay(200, TestContext.Current.CancellationToken);
-                await holder.DisposeAsync();
-            }, TestContext.Current.CancellationToken);
+                Thread.Sleep(200);
+                holder.Dispose();
+            });
+            release.Start();
             second.Write(path);
-            await release;
+            release.Join();
 
             Assert.Equal(second, InstanceInfo.Read(path));
             Assert.False(File.Exists(path + ".tmp"));

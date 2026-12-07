@@ -24,7 +24,7 @@
     <InvariantGlobalization>false</InvariantGlobalization>
     <ImplicitUsings>disable</ImplicitUsings>
     <SatelliteResourceLanguages />
-    <!-- One file: no app.config, no PDB, AnyCPU that runs natively on x64 and on Arm64 with .NET Framework 4.8.1. -->
+    <!-- One file: no app.config, no PDB, AnyCPU: native on x64, emulated x64 on Windows on Arm (no manifest opts into Arm64). -->
     <GenerateSupportedRuntime>false</GenerateSupportedRuntime>
     <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
     <PlatformTarget>AnyCPU</PlatformTarget>
