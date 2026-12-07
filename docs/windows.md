@@ -707,7 +707,10 @@ Further:
 - **Atomic writes** (`src/Unilens.Core/Workspace/TextFiles.cs:268`): the Windows fallback to a rewrite in place catches
   `IOException` only. Replacing a file that another program holds open usually fails with access denied, which .NET
   reports as `UnauthorizedAccessException`, so the rename or format fails (likely). Add it to the `when` filter. The
-  temporary file is already removed in `finally`.
+  temporary file is already removed in `finally`. Done: both are caught and the replacement is retried for about
+  0.2 s. In place, the written range is locked and a shorter file cut before one unbuffered write: another program's
+  lock within the new text's range, or its mapped view of a file to shorten, fails the write before anything changes,
+  and a write that fails halfway keeps the temporary file and names it. [22624 · .NET 11.0.0 · inside]
 - **Watched folders stay locked.** File watchers hold the folders they watch, so a worktree cannot be removed while its
   daemon runs (likely). Document it, and make stopping easy. Done: renaming or moving the project folder, or any
   folder above it, is refused while a daemon runs; deleting works. [22624 · .NET 11.0.0 · inside] The README and

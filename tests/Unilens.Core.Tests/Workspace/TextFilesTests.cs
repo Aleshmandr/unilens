@@ -1,3 +1,5 @@
+using System.IO.MemoryMappedFiles;
+using System.Runtime.Versioning;
 using System.Text;
 using Unilens.Tests.Infrastructure;
 using Unilens.Workspace;
@@ -135,6 +137,66 @@ public sealed class TextFilesTests
         }
 
         Assert.Equal("new", File.ReadAllText(path));
+        Assert.Equal([path], Directory.GetFiles(temp.RootPath));
+    }
+
+    [Fact]
+    public void WriteLeavesAFileAsItWasWhenAnotherProgramHasItMappedAndTheTextIsShorter()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Only Windows refuses to shrink a file that another process has mapped.");
+        }
+
+        using TempFolder temp = TempFolder.Create();
+        string path = Path.Combine(temp.RootPath, "File.cs");
+        const string Old = "class A\n{\n    int b;\n    int c;\n}\n";
+        File.WriteAllText(path, Old);
+
+        // A program that reads the file through a mapped view and lets others write it: Windows refuses the rename, and
+        // in place it refuses to cut the file shorter, but not to make it longer.
+        using (FileStream reader = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        using (MemoryMappedFile mapping = MemoryMappedFile.CreateFromFile(
+            reader, null, 0, MemoryMappedFileAccess.Read, HandleInheritability.None, leaveOpen: true))
+        using (mapping.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
+        {
+            Assert.Throws<IOException>(() => TextFiles.Write(path, "class A { }\n", TextFiles.Utf8NoBom));
+            Assert.Equal(Old, File.ReadAllText(path));
+            Assert.Equal([path], Directory.GetFiles(temp.RootPath));
+
+            TextFiles.Write(path, Old + "// more\n", TextFiles.Utf8NoBom);
+        }
+
+        Assert.Equal(Old + "// more\n", File.ReadAllText(path));
+        Assert.Equal([path], Directory.GetFiles(temp.RootPath));
+    }
+
+    [Theory]
+    [InlineData("class A { }\n")]
+    [InlineData("class A\n{\n    int b;\n    int c;\n    int d;\n}\n")]
+    [SupportedOSPlatform("windows")]
+    public void WriteLeavesAFileAsItWasWhenAnotherProgramHasLockedPartOfIt(string text)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Only Windows writes a file in place when another process has it open.");
+        }
+
+        using TempFolder temp = TempFolder.Create();
+        string path = Path.Combine(temp.RootPath, "File.cs");
+        File.WriteAllText(path, "class A\n{\n    int b;\n    int c;\n}\n");
+        byte[] old = File.ReadAllBytes(path);
+
+        // A program that holds the file open and locks a byte of it: the rename is refused, and in place Windows would
+        // refuse a write over that byte but not a byte order mark before it, nor cutting the file shorter.
+        using (FileStream reader = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            reader.Lock(5, 1);
+            Assert.Throws<IOException>(() => TextFiles.Write(path, text, TextFiles.Utf8WithBom));
+            reader.Unlock(5, 1);
+        }
+
+        Assert.Equal(old, File.ReadAllBytes(path));
         Assert.Equal([path], Directory.GetFiles(temp.RootPath));
     }
 

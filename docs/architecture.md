@@ -714,8 +714,11 @@ subclass of `Workspace`, not `AdhocWorkspace` (sealed in Roslyn 5): it accepts e
   without a byte order mark that is not valid UTF-8 (a legacy code page) is read and written as Latin-1, which
   keeps every byte the change does not touch; a character it cannot hold fails that file. A file is written to a
   temporary file next to it that then replaces it, so a failure never leaves it truncated. Windows refuses that
-  replacement while another program has the file open (an editor, a scanner); the file is then written in place,
-  as an editor would. Moves and deletes take the `.meta` along (a script whose `.meta` cannot follow is moved
+  replacement while another program has the file open (an editor, a scanner); after about 0.2 s of retries the file
+  is then written in place, as an editor would. The written range is locked first and a shorter file cut before the
+  one write, so that program's lock within the new text's range, or its mapped view of a file to shorten, fails the
+  write before anything changes; a write that fails halfway keeps the new text in the temporary file, and the error
+  names it. A reader at that moment gets the lock's error rather than a torn text. Moves and deletes take the `.meta` along (a script whose `.meta` cannot follow is moved
   back), and a moved script changes project when Unity's rules put it into another assembly. The workspace then
   holds exactly the written text, so the watcher event that follows is a no-op. A file that cannot be written,
   moved or deleted is reported and left as it was, on disk and in the workspace; the text of a document whose move

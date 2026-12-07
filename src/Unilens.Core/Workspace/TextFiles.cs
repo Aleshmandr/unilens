@@ -235,8 +235,7 @@ public static class TextFiles
     public static void Write(string path, string text, Encoding encoding)
     {
         // Encode before touching the disk: a character the encoding cannot hold fails here.
-        byte[] preamble = encoding.GetPreamble();
-        byte[] body = encoding.GetBytes(text);
+        byte[] bytes = [.. encoding.GetPreamble(), .. encoding.GetBytes(text)];
         FileInfo info = new(path);
         string target = info.Exists && info.LinkTarget is not null
             ? info.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? path
@@ -257,8 +256,7 @@ public static class TextFiles
         {
             using (FileStream stream = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                stream.Write(preamble);
-                stream.Write(body);
+                stream.Write(bytes);
             }
 
             if (exists && !OperatingSystem.IsWindows())
@@ -270,13 +268,25 @@ public static class TextFiles
             {
                 // Windows refuses to replace a file another process has open (access denied, or a sharing violation
                 // without delete sharing), as a virus scanner or an editor may hold it; write it in place as an editor
-                // would. Opening it changes nothing yet, so a failure there leaves the file as it was.
-                using FileStream stream = new(target, FileMode.Open, FileAccess.Write, FileShare.Read);
+                // would. Opening, locking and a refused change of length leave the file as it was. Unbuffered, the write
+                // fails where it happens, not in a Dispose whose error would hide the one that names the temporary file.
+                using FileStream stream = new(target, FileMode.Open, FileAccess.Write, FileShare.Read, bufferSize: 0);
+                if (bytes.Length > 0 && OperatingSystem.IsWindows())
+                {
+                    // A lock another process holds on part of the file refuses a write there but not cutting the file
+                    // shorter, so take the range first: such a lock fails here. Ours goes with the handle.
+                    stream.Lock(0, bytes.Length);
+                }
+
+                if (bytes.Length < stream.Length)
+                {
+                    // Windows refuses to shrink a file another process has mapped; a longer text needs no length set.
+                    stream.SetLength(bytes.Length);
+                }
+
                 try
                 {
-                    stream.Write(preamble);
-                    stream.Write(body);
-                    stream.SetLength(stream.Position);
+                    stream.Write(bytes);
                     stream.Flush(flushToDisk: true);
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
