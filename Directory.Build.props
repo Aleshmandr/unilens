@@ -11,7 +11,7 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
     <Deterministic>true</Deterministic>
     <InvariantGlobalization>true</InvariantGlobalization>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
     <Authors>Unilens contributors</Authors>
     <Copyright>Copyright (c) 2026 Unilens contributors</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>

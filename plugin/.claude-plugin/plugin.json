@@ -1,7 +1,7 @@
 {
   "name": "unilens",
   "description": "Roslyn code intelligence for Unity projects: exact C# navigation, compiler diagnostics after every edit, Unity-aware rename and safe delete, and which scenes, prefabs and assets use a script or a serialized field.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": { "name": "Unilens contributors" },
   "homepage": "https://github.com/Aleshmandr/unilens",
   "repository": "https://github.com/Aleshmandr/unilens",

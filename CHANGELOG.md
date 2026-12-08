@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-08
+
 ### Added
 
 - `unilens mcp` follows a Claude Code session into another folder (`/cd`, a git worktree it enters): the next tool
