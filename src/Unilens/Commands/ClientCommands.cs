@@ -23,14 +23,18 @@ internal static class McpCommand
     {
         Stream stdin = Console.OpenStandardInput();
         Stream stdout = Console.OpenStandardOutput();
-        ProjectDiscovery discovery = DiscoverProject(Environment.GetEnvironmentVariable(ClaudeProjectDirVariable), Environment.CurrentDirectory);
-        if (discovery.Root is not { } root)
-        {
-            return await RunOutsideProjectAsync(discovery, stdin, stdout, cancellationToken).ConfigureAwait(false);
-        }
+        string? claudeProjectDir = Environment.GetEnvironmentVariable(ClaudeProjectDirVariable);
+        string currentDirectory = Environment.CurrentDirectory;
+        ProjectDiscovery discovery = DiscoverProject(claudeProjectDir, currentDirectory);
 
-        DaemonClient client = new(DaemonIdentity.Create(root), InstancePaths.Default);
-        return await new StdioProxy(client, stdout).RunAsync(stdin, cancellationToken).ConfigureAwait(false);
+        // Outside a Unity project the fallback has no instructions, so a user-level install costs a session in another
+        // repository almost nothing. The proxy serves it, so that it can move to the project of a folder the session moves to.
+        ProxyTarget start = discovery.Root is { } root
+            ? ProxyTarget.ForDaemon(new DaemonClient(DaemonIdentity.Create(root), InstancePaths.Default))
+            : ProxyTarget.ForFallback(FallbackServer.DescribeMissingProject(discovery), instructions: null);
+        // The folder the project was found from: the current folder when it lies in a worktree the session works in.
+        StdioProxy proxy = new(start, discovery.StartFolder, identity => new DaemonClient(identity, InstancePaths.Default), stdout);
+        return await proxy.RunAsync(stdin, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -42,10 +46,7 @@ internal static class McpCommand
     /// </summary>
     internal static ProjectDiscovery DiscoverProject(string? claudeProjectDir, string currentDirectory)
     {
-        claudeProjectDir = claudeProjectDir is null ? null : PathUtilities.FromPosixDrivePath(claudeProjectDir);
-        string? sessionFolder = claudeProjectDir is { Length: > 0 } && Path.IsPathFullyQualified(claudeProjectDir) && Directory.Exists(claudeProjectDir)
-            ? claudeProjectDir
-            : null;
+        string? sessionFolder = SessionFolder(claudeProjectDir);
         if (sessionFolder is not null && GitWorktrees.IsInOtherWorktreeOfSameRepository(currentDirectory, sessionFolder))
         {
             return ProjectRootLocator.Discover(currentDirectory);
@@ -64,40 +65,14 @@ internal static class McpCommand
         return primary;
     }
 
-    /// <summary>What the <c>workspace_status</c> of the fallback server says when no single project was found.</summary>
-    internal static string DescribeMissingProject(ProjectDiscovery discovery)
+    /// <summary>The folder in <c>CLAUDE_PROJECT_DIR</c> when it is a full path to an existing folder, else <c>null</c>.</summary>
+    private static string? SessionFolder(string? claudeProjectDir)
     {
-        string folder = discovery.StartFolder;
-        if (discovery.ProjectsBelow.Count > 1 || (discovery.ProjectsBelow.Count == 1 && discovery.SearchCut))
-        {
-            StringBuilder text = new();
-            text.Append(folder).Append(" is not inside a Unity project, and Unilens serves one project per session. Unity projects below it");
-            text.Append(discovery.SearchCut ? " (the search stopped at its limit; there may be more):" : ":").Append('\n');
-            foreach (string project in discovery.ProjectsBelow)
-            {
-                text.Append("- ").Append(project).Append('\n');
-            }
-
-            text.Append("Start the session in one of these folders, or call a tool for one of them from the shell: ");
-            text.Append("unilens call <tool> '<json arguments>' --project <path>");
-            return text.ToString();
-        }
-
-        string searched = !discovery.SearchedBelow
-            ? $"{folder} or its parent folders"
-            : discovery.SearchCut
-                ? $"{folder}, its parent folders or the subfolders searched before the search stopped at its limit"
-                : $"{folder}, its parent folders or its subfolders {ProjectSearchLimits.Default.MaxDepth} levels down";
-        return $"No Unity project found in {searched}: no folder with Assets/ and ProjectSettings/ProjectVersion.txt. " +
-            "Start the session in a Unity project, or in a folder with one Unity project below it, to use Unilens.";
+        claudeProjectDir = claudeProjectDir is null ? null : PathUtilities.FromPosixDrivePath(claudeProjectDir);
+        return claudeProjectDir is { Length: > 0 } && Path.IsPathFullyQualified(claudeProjectDir) && Directory.Exists(claudeProjectDir)
+            ? claudeProjectDir
+            : null;
     }
-
-    /// <summary>
-    /// The fallback server with only <c>workspace_status</c> and no instructions, so a user-level install costs a session
-    /// outside Unity projects almost nothing.
-    /// </summary>
-    private static Task<int> RunOutsideProjectAsync(ProjectDiscovery discovery, Stream stdin, Stream stdout, CancellationToken cancellationToken) =>
-        FallbackServer.RunAsync(DescribeMissingProject(discovery), instructions: null, stdin, stdout, cancellationToken);
 }
 
 /// <summary>The project of <c>call</c> and <c>stop</c>: from <c>--project</c>, or else from the current folder.</summary>

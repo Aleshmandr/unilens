@@ -204,7 +204,8 @@ brings:
   grep, `rename_symbol` and `safe_delete` instead of edits by hand, a diagnostics check before finishing. It also
   starts the project's daemon right away, which loads the project (a few seconds, and about 1 GB of memory for a
   large project) and stays until `daemon.idleTimeout` (30 minutes) after the last session of that project closes.
-  Outside Unity projects the server sends no instructions and has one tool, `workspace_status`, which says why it
+  When the session moves into another Unity project (`/cd`, a git worktree it enters), the server serves that one
+  from the next tool call (Claude Code 2.1.292 or later). Outside Unity projects the server sends no instructions and has one tool, `workspace_status`, which says why it
   serves nothing. It does the same, with instructions that tell Claude to use grep and Read, when the daemon cannot
   be started. While no build is available (its download is still running or failed), the plugin's launcher serves a
   stand-in with only `workspace_status`, which says why and how far the download is, and instructions that tell

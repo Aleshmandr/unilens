@@ -76,10 +76,13 @@ shell (`sed`, a heredoc, a script) do not run the hook at all, so edit `.cs` fil
 ## The session's folder is not one Unity project
 
 Unilens serves the Unity project that contains the session's folder, or the only one in its subfolders two levels
-down. When `workspace_status` says that no project was found, or lists several projects below the folder, the other
-tools are not available in this session: use `unilens call` from the shell with `--project`, as below. C# files
-outside the served project, such as tools in other folders of the repository, are not loaded: use grep and Read for
-them.
+down, and in Claude Code 2.1.292 or later follows the session: after `/cd` or entering a git worktree, the next tool
+call is answered by the Unity project of the new folder, and its result starts with a note that names that project. A
+folder in no single project keeps the project served before. When `workspace_status` says that no project was found,
+or lists several projects below the folder, the other tools are not available until the session moves into a project
+(call `workspace_status` after the move); until then use `unilens call` from the shell with `--project`, as below. C#
+files outside the served project, such as tools in other folders of the repository, are not loaded: use grep and Read
+for them.
 
 When a tool answers `Unilens has no C# loaded`, the project has no `.sln` or `.csproj` files yet (a fresh clone, or a
 git worktree when no other working tree of the repository has them either): use grep and Read for C# until Unity

@@ -189,8 +189,9 @@ The Claude desktop app runs every session in a container, which sets these rules
 
 What an MCP client starts (stdio). It finds the Unity project (see Project discovery), makes sure a daemon of
 the same version runs for it (starting one detached if needed and waiting for its socket), connects, and
-then copies bytes both ways between stdio and the socket. It holds no Roslyn state, so it starts in
-milliseconds.
+then copies messages both ways between stdio and the socket. It holds no Roslyn state, so it starts in
+milliseconds. When a Claude Code session moves into another Unity project, the proxy moves to that project's daemon
+(see Following the session's folder).
 
 - **Project discovery** (`ProjectRootLocator.Discover`). The search starts from the folder in `CLAUDE_PROJECT_DIR`,
   which Claude Code sets for the servers it starts to the session's folder, and otherwise from the current
@@ -215,25 +216,53 @@ milliseconds.
   root. So a checkout nested in the main checkout is its own project, or none, and never the main one. A linked
   worktree of another repository inside the project (an embedded package a developer checked out with
   `git worktree add`) is part of the project, as Unity compiles it.
-- **Outside a Unity project** it runs a small in-process MCP server (`FallbackServer`) with only
-  `workspace_status`, which says that no Unity project was found, or lists the projects below the folder when there
-  are several. It sends no server instructions, so a user-level install costs a session in another repository one
-  idle process and one tool name.
+- **Following the session's folder.** Claude Code moves a session to another folder (`/cd`, a git worktree it
+  enters) without restarting its MCP servers, so `CLAUDE_PROJECT_DIR` and the current directory keep naming the
+  folder the session started in. On MCP 2026-07-28 it neither answers a server's `roots/list` request nor sends
+  `notifications/roots/list_changed` (measured with Claude Code 2.1.339), but it answers an input request inside a
+  call (multi round-trip requests, SEP-2322). So the proxy answers each `tools/call` of Claude Code (its `_meta` names
+  the client `claude-code`, protocol 2026-07-28 or later and the `roots` capability) with `resultType:
+  "input_required"` and an input request for `roots/list`. Claude Code sends the call again within a few
+  milliseconds, with a new id, carrying its roots and the proxy's `requestState`; the proxy takes both out and
+  forwards the call. The first root is the session's primary folder (`SessionRoots`). A call of another client, or
+  the retry of an input request of the daemon's own (another `requestState`), passes unchanged, and so do all calls
+  of clients on the `initialize` handshake (Claude Code before 2.1.292): they keep the project found at the start. When the folder differs from
+  the last one, discovery runs from it, without the worktree rule, since this folder is where the session works:
+  - a folder in the served project changes nothing;
+  - a folder in another project makes the proxy move to that project's daemon before it forwards the call. It
+    connects (starting the daemon, for at most 20 seconds) and replays the remembered client messages, then fails
+    the requests the old daemon still had, as when a daemon goes away, and closes that connection. It tells the
+    client that the tools changed (`notifications/tools/list_changed`, on 2026-07-28 through the client's
+    subscription). Claude Code keeps the server instructions of the first answer for the whole session, so the next
+    tool result starts with a note that names the new project and carries its instructions, and each later one with
+    a line that names the project answering;
+  - a folder in no single project leaves the served project as it is, and the next tool result says so once; the
+    fallback server says so in its `workspace_status` instead.
+
+  When the daemon of the new project cannot be reached, the proxy answers the tool call itself with an error that
+  names the daemon's log, and never forwards it to the project the session left. It tries again at a tool call
+  30 seconds after the last try.
+- **Outside a Unity project** it serves a small MCP server (`FallbackServer`) with only `workspace_status`, which
+  says that no Unity project was found, or lists the projects below the folder when there are several. It sends no
+  server instructions, so a user-level install costs a session in another repository one idle process and one tool
+  name. The fallback runs in the proxy's process behind two in-memory pipes, so the proxy can leave it for a daemon
+  when the session moves into a project.
 - **A daemon that cannot be started.** The first connection is bounded to 20 seconds, inside the 30 seconds Claude
   Code waits for a server. When no daemon is reached by then, or the daemon it started failed, the proxy writes one
   line on stderr and runs the same fallback server, whose `workspace_status` names the daemon's log and whose
-  instructions tell the agent to use grep and Read. It never exits before answering `initialize`: Claude Code
+  instructions tell the agent to use grep and Read. A tool call tries the daemon again, 30 seconds after the last
+  try, and the proxy moves to it once it answers. It never exits before answering `initialize`: Claude Code
   records a plugin's stdio server that closed before answering and skips it in every project for 15 minutes, also
   after the cause is fixed.
-- **Reconnection.** The proxy remembers the client's `initialize` request and `initialized` notification, and the
-  connection each request was written to. If the daemon goes away (crash, upgrade, `unilens stop`), every request
+- **Reconnection.** The proxy remembers the client's `initialize` request and `initialized` notification, its open
+  `subscriptions/listen` request (MCP 2026-07-28), and the connection each request was written to. If the daemon goes away (crash, upgrade, `unilens stop`), every request
   written to it gets an error, exactly once: a request whose write failed is sent to the next daemon instead, and
   an answer that arrives from the old connection afterwards is dropped. The error of a tool call that may have
   changed files (a refactoring without `preview: true`) says that the change may already have been written and to
   check the files before running it again; any other request is to be sent again. The proxy then starts a new
-  daemon, replays both remembered messages, and continues, so the client does not lose the server. The answer to
+  daemon, replays the remembered messages, and continues, so the client does not lose the server. The answer to
   the replayed `initialize` is dropped when the client already has one, and forwarded when the old daemon went
-  away before answering.
+  away before answering; the acknowledgement of the replayed subscription is dropped when the client has one.
 - **A daemon that cannot be reached.** When the instance file names a daemon that holds the lock but whose socket
   file is gone, the client ends it before it starts a new one (and `unilens stop` does the same), so the orphan does
   not keep the lock until its idle timeout. Only a process that started before its instance file was written is

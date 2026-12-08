@@ -1,5 +1,6 @@
 using Unilens.Commands;
 using Unilens.Projects;
+using Unilens.Proxy;
 using Unilens.Tests.Infrastructure;
 
 namespace Unilens.Tests.Commands;
@@ -39,7 +40,7 @@ public sealed class McpCommandTests
         string sandbox = temp.UnityProject("Sandbox");
 
         ProjectDiscovery discovery = McpCommand.DiscoverProject(temp.RootPath, temp.RootPath);
-        string text = McpCommand.DescribeMissingProject(discovery);
+        string text = FallbackServer.DescribeMissingProject(discovery);
 
         Assert.Null(discovery.Root);
         Assert.Contains($"- {game}\n", text, StringComparison.Ordinal);
@@ -52,7 +53,7 @@ public sealed class McpCommandTests
     {
         using TempFolder temp = TempFolder.Create();
 
-        string text = McpCommand.DescribeMissingProject(McpCommand.DiscoverProject(null, temp.Folder("repo")));
+        string text = FallbackServer.DescribeMissingProject(McpCommand.DiscoverProject(null, temp.Folder("repo")));
 
         Assert.StartsWith($"No Unity project found in {Path.Combine(temp.RootPath, "repo")}, its parent folders or its subfolders 2 levels down:", text, StringComparison.Ordinal);
     }

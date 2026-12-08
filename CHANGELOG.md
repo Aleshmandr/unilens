@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `unilens mcp` follows a Claude Code session into another folder (`/cd`, a git worktree it enters): the next tool
+  call is answered by the Unity project there, whose daemon is started when needed, and its result carries that
+  project's instructions. A session that starts outside a Unity project gets the tools once it moves into one, and a
+  daemon that could not be started when the session began is tried again at later tool calls. This needs Claude Code
+  2.1.292 or later (MCP 2026-07-28), which gives its folders only in answer to a request inside a tool call, so each
+  of its tool calls takes one more round trip of a few milliseconds. Older versions and other clients keep the
+  project found at the start.
+
 ## [0.1.0] - 2026-12-08
 
 ### Fixed

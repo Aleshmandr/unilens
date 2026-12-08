@@ -249,12 +249,16 @@ download.
   daemon of the worktree borrows the project files of the main checkout or another worktree, mapped to the worktree,
   and the refactoring tools write only inside it. A session working in the worktree gets the worktree's project
   even when it was started from the main checkout. The main checkout's daemon ignores worktrees inside it.
+- When the session moves to another folder (`/cd`, a git worktree it enters) in Claude Code 2.1.292 or later, the next
+  tool call is answered by the Unity project of that folder: the server starts its daemon when none runs, and the result starts with a note that
+  names the project and carries its instructions. A folder in no single project keeps the project served before.
 - When the daemon cannot be started or reached within 20 seconds, the server stays connected with only
-  `workspace_status`, which names the daemon's log, and instructions that send Claude to grep and Read. Reconnect the
-  server with `/mcp` after fixing the cause.
+  `workspace_status`, which names the daemon's log, and instructions that send Claude to grep and Read. A tool call
+  tries again 30 seconds after the last try; reconnecting the server with `/mcp` tries at once.
 - Outside a Unity project, or with several projects below the session's folder, the server sends no instructions and
   serves only `workspace_status`, which says that no project was found or lists the projects. Such a session pays one
-  small idle process, one tool name and the skill's one-line description.
+  small idle process, one tool name and the skill's one-line description. Once the session moves into a Unity
+  project, the server serves it (Claude Code 2.1.292 or later).
 - The hook checks the project of the edited file, found from the file. It never starts a daemon: while none runs for
   that project, it stays silent.
 - To turn the plugin off in one project, run `claude plugin disable unilens@unilens --scope local` in it; this writes
