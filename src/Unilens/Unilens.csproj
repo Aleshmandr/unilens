@@ -16,6 +16,7 @@
     <PackageReference Include="ModelContextProtocol" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <PackageReference Include="System.CommandLine" />
+    <PackageReference Include="System.Text.Json" />
   </ItemGroup>
   <!-- Analyzers that Unilens applies to the Unity projects it analyses. They are not applied to Unilens itself. -->
   <ItemGroup>

@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Updated the server's System.Text.Json dependency to 11.0.1 (GHSA-jhxf-6qff-p2jg and GHSA-mr7c-36pq-2g89).
+
 ## [0.1.1] - 2026-12-08
 
 ### Added

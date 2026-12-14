@@ -17,6 +17,7 @@
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.0" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="11.0.0" />
     <PackageVersion Include="System.CommandLine" Version="3.0.0" />
+    <PackageVersion Include="System.Text.Json" Version="11.0.1" />
     <!--
       The Windows launcher (net48): reference assemblies, so it builds without a .NET Framework targeting pack, and its
       own compiler, so that every SDK builds the same bytes as the committed plugin/bin/unilens.exe. A new version of
