@@ -841,6 +841,17 @@ function Wait-For([int]$Seconds, [scriptblock]$Condition) {
     return $true
 }
 
+# Wait-For may poll while the launcher is creating the owner file or handing it to the worker.
+function Read-WorkerId {
+    try {
+        $line = [IO.File]::ReadAllText("$data\lock\owner")
+        return ($line -split ' ')[0]
+    } catch [IO.IOException] {
+        # Missing or temporarily locked. The caller still requires the worker and its download within 20 s.
+        return ''
+    }
+}
+
 # Lets a download worker of the case finish before the next case counts requests.
 function Wait-Settled {
     if ($script:data) {
@@ -1277,8 +1288,7 @@ $script:url = "$server/slow"
 $runs = @(1..6 | ForEach-Object { Start-Launcher @('version') })
 $worker = $null
 [void](Wait-For 20 {
-    $line = if (Test-Path -LiteralPath "$data\lock\owner") { [IO.File]::ReadAllText("$data\lock\owner") } else { '' }
-    $candidate = ($line -split ' ')[0]
+    $candidate = Read-WorkerId
     if ($candidate -and (Test-Path -LiteralPath "$data\tmp.$candidate\$asset")) {
         $script:worker = [int]$candidate
         return $true
@@ -1312,8 +1322,7 @@ $script:url = "$server/slow"
 $run = Start-Launcher @('version')
 $script:worker = $null
 [void](Wait-For 20 {
-    $line = if (Test-Path -LiteralPath "$data\lock\owner") { [IO.File]::ReadAllText("$data\lock\owner") } else { '' }
-    $candidate = ($line -split ' ')[0]
+    $candidate = Read-WorkerId
     if ($candidate -and $candidate -ne [string]$run.Process.Id -and (Test-Path -LiteralPath "$data\tmp.$candidate\$asset")) {
         $script:worker = [int]$candidate
         return $true
