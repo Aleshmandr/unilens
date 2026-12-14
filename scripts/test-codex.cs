@@ -55,7 +55,7 @@ try
 
     // The fixture omits Unity's reference assemblies. Empty scripts isolate these diagnostics.
     ClearEdits();
-    Check(await HookAsync(command) == "" && !File.Exists(binary), "Cold hook must be silent and offline");
+    Check(await HookAsync(command, cold: true) == "" && !File.Exists(binary), "Cold hook must be silent and offline");
     await ConnectAsync(mcp);
     Check(File.ReadAllText(Path.Combine(cache, ".unilens-download")).Contains("sha256=" + hash), "Wrong installed archive");
     Directory.Move(release, release + "-offline");
@@ -126,7 +126,7 @@ ProcessStartInfo StartInfo(string executable)
     return start;
 }
 
-async Task<string> HookAsync(string command)
+async Task<string> HookAsync(string command, bool cold = false)
 {
     ProcessStartInfo start = StartInfo(windows ? "cmd.exe" : "/bin/sh");
     if (windows)
@@ -141,15 +141,24 @@ async Task<string> HookAsync(string command)
 
     start.Environment["PLUGIN_ROOT"] = installed;
     start.Environment["CLAUDE_PLUGIN_DATA"] = Path.Combine(work, "unused");
-    using Process process = Process.Start(start)!;
-    using CancellationTokenRegistration kill = token.Register(() => process.Kill(entireProcessTree: true));
     string patch = "*** Begin Patch\n" + string.Concat(files.Select(f => $"*** Update File: {f}\n")) + "*** End Patch";
-    string input = JsonSerializer.Serialize(new
+    byte[] input = JsonSerializer.SerializeToUtf8Bytes(new
     {
         hook_event_name = "PostToolUse", tool_name = "apply_patch", cwd = project, tool_input = new { command = patch },
         tool_response = "Exit code: 0\n",
     });
-    await process.StandardInput.WriteLineAsync(input.AsMemory(), token);
+    using Process process = Process.Start(start)!;
+    using CancellationTokenRegistration kill = token.Register(() => process.Kill(entireProcessTree: true));
+    try
+    {
+        await process.StandardInput.BaseStream.WriteAsync(input, token);
+    }
+    catch (IOException) when (cold)
+    {
+        // With no installed build the launcher exits before reading stdin. Codex accepts a closed pipe here.
+        // Still check the exit code, output and absence of a download.
+    }
+
     process.StandardInput.Close();
     string output = await process.StandardOutput.ReadToEndAsync(token);
     await process.WaitForExitAsync(token);
