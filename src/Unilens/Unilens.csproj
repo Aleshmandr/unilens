@@ -3,7 +3,7 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>unilens</AssemblyName>
     <RootNamespace>Unilens</RootNamespace>
-    <Description>Unilens command line: MCP proxy, per-project daemon and Claude Code hook.</Description>
+    <Description>Unilens command line: MCP proxy, per-project daemon and hooks for Claude Code and Codex.</Description>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Unilens.Core\Unilens.Core.csproj" />

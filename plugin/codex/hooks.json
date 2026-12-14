@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "^apply_patch$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "unset CLAUDE_PLUGIN_DATA CLAUDE_PROJECT_DIR; export UNILENS_USE_RELEASE=1; exec \"$PLUGIN_ROOT/bin/unilens\" hook codex-post-tool-use",
+            "timeout": 12
+          }
+        ]
+      }
+    ]
+  }
+}

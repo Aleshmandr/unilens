@@ -29,8 +29,11 @@ internal static class Program
 
         Command hook = new("hook", "Hooks for coding agents.");
         Command postToolUse = new("claude-post-tool-use", "Claude Code PostToolUse hook: reports diagnostics of an edited C# file.");
-        postToolUse.SetAction((_, cancellationToken) => HookCommand.RunAsync(cancellationToken));
+        postToolUse.SetAction((_, cancellationToken) => HookCommand.RunAsync(codex: false, cancellationToken));
         hook.Subcommands.Add(postToolUse);
+        Command codexPostToolUse = new("codex-post-tool-use", "Codex PostToolUse hook: reports C# diagnostics after apply_patch.");
+        codexPostToolUse.SetAction((_, cancellationToken) => HookCommand.RunAsync(codex: true, cancellationToken));
+        hook.Subcommands.Add(codexPostToolUse);
         root.Subcommands.Add(hook);
 
         Argument<string> toolArgument = new("tool") { Description = "The MCP tool name, for example workspace_status." };

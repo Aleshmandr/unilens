@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "unilens": {
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        "set -eu; unset CLAUDE_PLUGIN_DATA CLAUDE_PROJECT_DIR; home=\"${CODEX_HOME:-$HOME/.codex}\"; case $home in /*) ;; *) echo 'Unilens requires an absolute CODEX_HOME' >&2; exit 1 ;; esac; exec \"$home/plugins/cache/unilens/unilens/$UNILENS_PLUGIN_VERSION/bin/unilens\" mcp"
+      ],
+      "env": {
+        "UNILENS_PLUGIN_VERSION": "0.2.0",
+        "UNILENS_USE_RELEASE": "1",
+        "MCP_TIMEOUT": "60000"
+      },
+      "env_vars": [
+        "CODEX_HOME", "XDG_RUNTIME_DIR", "UNILENS_HOME", "UNILENS_BIN",
+        "UNILENS_DOWNLOAD", "UNILENS_RID", "UNILENS_RELEASE_URL"
+      ],
+      "startup_timeout_sec": 60,
+      "tool_timeout_sec": 180
+    }
+  }
+}

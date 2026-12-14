@@ -1,6 +1,6 @@
 # Unilens
 
-Unilens is a C# code intelligence server for Unity projects, built for coding agents such as Claude Code. It
+Unilens is a C# code intelligence server for Unity projects, with plugins for Codex and Claude Code. It
 loads a Unity project into Roslyn, the C# compiler, keeps it in memory, follows every change on disk, and
 answers over the [Model Context Protocol](https://modelcontextprotocol.io) (MCP): where a symbol is declared
 and used, what implements an interface, who calls a method, which errors a file has, how to rename or delete
@@ -21,8 +21,8 @@ IDE gives a person:
 - **No restarts.** Edited, added, moved and deleted scripts, project files Unity regenerates, recompiled package
   assemblies and `.editorconfig` changes are applied before every answer. Unity can be closed, compiling or in
   Play Mode.
-- **Diagnostics after every edit.** A Claude Code hook reports the errors of an edited file, and the errors it
-  causes in the files that use it, right after the edit. A clean edit adds nothing to the context.
+- **Diagnostics after edits.** Codex and Claude Code hooks report warnings and errors in edited C# files
+  and errors they cause in other files. A clean edit adds nothing to the context.
 - **Unity awareness.** Unilens reads `.meta` files and text-serialized scenes, prefabs and assets. A rename
   keeps a script's GUID, adds `[FormerlySerializedAs]` to serialized fields and warns about UnityEvents and
   AnimationEvents that call a method by name; a safe delete refuses while a prefab still uses the script.
@@ -30,7 +30,7 @@ IDE gives a person:
 
 ## Requirements
 
-- macOS, Linux or Windows. The Claude Code plugin needs no .NET: it downloads a self-contained build for your platform
+- macOS, Linux or Windows. Both plugins download the same self-contained .NET build for your platform
   from this repository's GitHub releases ([What the plugin downloads and runs](#what-the-plugin-downloads-and-runs)).
   Release builds exist for:
   - macOS 15 or later, on Apple silicon or Intel;
@@ -42,7 +42,9 @@ IDE gives a person:
   [list of supported OS versions](https://github.com/dotnet/core/blob/main/release-notes/10.0/supported-os.md) names
   macOS 15, 26 and 27 on Arm64 and x64, and glibc 2.27 (that of Ubuntu 18.04) for Linux on Arm64 and x64. Unilens is
   developed and tested on macOS (Apple silicon) and Windows 11 (x64).
-- Claude Code 2.1.139 or later: the plugin's hook uses the exec form. On Windows, 2.1.301 or later, which starts the
+- For Codex, use a local chat in the app or CLI with plugin and hook support (tested with CLI 0.159.0).
+  The plugin uses the system shell on macOS and Linux and Windows PowerShell on native Windows.
+- For Claude Code, use 2.1.139 or later for exec-form hooks. On Windows, use 2.1.301 or later to start the
   plugin's command as `unilens.exe` (checked with the CLI 2.1.337 and the desktop app's 2.1.335).
 - The plugin downloads with `curl`, and checks and unpacks with `sha256sum`, `shasum` or `openssl`, `gzip` and `tar`.
   macOS has what it needs; on Linux, install `curl` if it is missing. On Windows the plugin's launcher,
@@ -60,7 +62,39 @@ IDE gives a person:
 
 ## Install
 
-Install the Claude Code plugin from this repository:
+### Codex
+
+Add the marketplace in a terminal with the same Codex profile as the app or CLI you use.
+
+```sh
+codex plugin marketplace add Aleshmandr/unilens
+```
+
+Install **one** entry for the OS running the Codex process. Both provide the same `unilens` tools.
+
+| Codex runs on | Install |
+|---|---|
+| macOS, Linux or inside WSL | `codex plugin add unilens@unilens` |
+| Native Windows | `codex plugin add unilens-windows@unilens` |
+
+For a local checkout, run `codex plugin marketplace add "$PWD"` from the repository root in place of
+the first command. The marketplace contains both the skill and the MCP server. A separate
+`codex mcp add` entry for `unilens` can override the plugin's server.
+
+1. Review and trust the Unilens hook in the CLI's `/hooks` or the app's **Settings → Hooks**.
+   [Codex may request a new review after an update](https://developers.openai.com/codex/hooks/).
+2. Start a new local chat in the Unity project. Ask Codex to call Unilens's `workspace_status` and show
+   the project root. Check the path before making changes. Start another chat when switching projects.
+3. Codex receives diagnostics after `apply_patch` adds, edits or moves C# files. The hook needs a running
+   project daemon and never downloads anything itself. For shell edits and deletions the
+   [skill](plugin/codex/skills/unilens/SKILL.md) asks Codex to call `get_diagnostics` explicitly.
+
+If only `workspace_status` is available, check its message. A large first download can outlast startup.
+Open a new chat when it finishes. If the server failed to start, check the selected OS entry and
+use an absolute path for a custom `CODEX_HOME`. Codex prefers the matching release to an older
+local installation because the patch hook needs Unilens 0.2.0 or later.
+
+### Claude Code
 
 ```bash
 claude plugin marketplace add Aleshmandr/unilens
@@ -76,6 +110,11 @@ session, to get the tools.
 To use a build of your own instead, see [Build from source](#build-from-source).
 
 ## Update
+
+For Codex, run `codex plugin marketplace upgrade unilens` for a Git marketplace. Repeat the
+[install command for your OS](#codex) and start a new local chat.
+
+For Claude Code, run
 
 ```bash
 claude plugin marketplace update unilens
@@ -99,11 +138,13 @@ runs.
 - **When.** While no build of the plugin's version is installed: when a session starts the MCP server, or when Claude
   runs `unilens` in its shell. The edit hook never downloads. A failed download starts again from the beginning at
   the next start, or, after an unusable download, at the first start an hour later. The download runs in the
-  background; a session waits for it about 8 seconds, a `unilens` command in Claude's shell up to 100 seconds.
+  background. Claude Code waits about 8 seconds, Codex about 38 seconds and a `unilens` command in Claude's
+  shell up to 100 seconds.
 - **Checks.** `SHA256SUMS` is fetched first, and the archive must match its line; nothing is unpacked or run before
   that. The archive must hold one folder of plain files, and its `unilens version` must print the plugin's version.
-  The build then goes into the plugin's data folder,
-  `~/.claude/plugins/data/unilens-unilens/builds/unilens-<version>-<platform>/` (about 100 MB). The plugin keeps the
+  The build goes into `plugins/data/<id>/builds/unilens-<version>-<platform>/` under the client's
+  home folder (`~/.codex` or `~/.claude`, about 100 MB per installed build). The ID is `unilens-unilens`
+  or, for native Windows Codex, `unilens-windows-unilens`. The plugin keeps the
   current build and the newest previous one, and never deletes a build that a process still runs from.
 - **Integrity.** This repository publishes its releases as immutable releases: GitHub then locks the tag and files
   of a release and attests them, and the Release workflow fails when `gh release verify` finds no attestation. The
@@ -111,18 +152,21 @@ runs.
   truncated or replaced download; the trust rests on HTTPS to GitHub and on this repository. To check an archive
   yourself: `gh release verify-asset v<version> unilens-<version>-<platform>.tar.gz -R Aleshmandr/unilens` (`.zip` for
   Windows).
-- **What runs.** From that folder: the MCP server of every Claude Code session (`unilens mcp`), one daemon per Unity
+- **What runs.** From that folder: the MCP server of each session (`unilens mcp`), one daemon per Unity
   project, which exits 30 minutes after its last session, the edit hook, and `unilens` when Claude runs it in its
   shell. The daemon loads the project's own analyzers and source generators, as Unity does.
 - **Network.** Unilens itself opens no network connection: the server, the hook and `unilens call` talk to the daemon
   through a Unix domain socket, on Windows too. Only the launcher's download uses the network.
-- **Opting out.** A build of your own takes precedence, and while one is found nothing is downloaded: `UNILENS_BIN`,
-  `~/.unilens/bin` from `scripts/install.sh` (`%USERPROFILE%\.unilens\bin` from `scripts\install.ps1`), or `unilens`
-  on `PATH`. `UNILENS_DOWNLOAD=0` turns downloads off.
+- **Opting out.** Set `UNILENS_BIN` to an absolute executable path to use your own build in either client.
+  Claude Code also looks in `~/.unilens/bin` (`%USERPROFILE%\.unilens\bin` on Windows) and on `PATH`.
+  Codex sets `UNILENS_USE_RELEASE=1` to skip those two locations.
+  `UNILENS_DOWNLOAD=0` turns downloads off.
   `UNILENS_RELEASE_URL` replaces `https://github.com/Aleshmandr/unilens/releases/download` with a mirror (`https://`)
-  or a folder (`file://`) with the same `v<version>/` layout. Set them in the environment of Claude Code, for example
+  or a folder (`file://`) with the same `v<version>/` layout. Set these variables in the client's environment, for example
   in the `env` object of `~/.claude/settings.json`.
-- **Uninstall.** `claude plugin uninstall unilens@unilens` also deletes the plugin's data folder with its builds.
+- **Uninstall.** In Codex, use `codex plugin remove unilens@unilens` (native Windows
+  `codex plugin remove unilens-windows@unilens`), then `codex plugin marketplace remove unilens`.
+  In Claude Code, `claude plugin uninstall unilens@unilens` also deletes the plugin's data folder with its builds.
   Stop the daemons first with `unilens stop --all`, which Claude can run in its shell. `~/.unilens`, with the daemons'
   state and logs, stays; delete it by hand.
 
@@ -132,8 +176,8 @@ own comes earlier on `PATH`, `unilens` there is that executable, which has no `l
 
 ## Build from source
 
-A build of your own takes precedence over the release builds, so the plugin downloads nothing while it is
-installed. Building needs the .NET SDK named in `global.json`.
+Building needs the .NET SDK named in `global.json`. Claude Code finds the local install automatically.
+In Codex, point `UNILENS_BIN` at the installed executable before starting the client.
 
 ```bash
 git clone https://github.com/Aleshmandr/unilens.git Unilens
@@ -145,8 +189,8 @@ claude plugin install unilens@unilens --scope user
 
 `scripts/install.sh` publishes a self-contained Release build for this machine into `~/.unilens/bin` (set
 `UNILENS_INSTALL_DIR` for another folder), stops running daemons of the previous install, and prints the commands
-that connect it to Claude Code. Run it again to update, after every pull: the server, its instructions and the hook
-are in the executable, not in the plugin. The install folder is replaced as a whole, so it must be a
+that connect it to Claude Code. For Codex, use the [local checkout instructions](#codex).
+Run the install script again after pulling server changes. The install folder is replaced as a whole, so it must be a
 folder of its own: the script refuses a folder that holds other files, such as `~/.local/bin`. To have `unilens` on
 `PATH`, link it there instead (`ln -sf ~/.unilens/bin/unilens ~/.local/bin/unilens`).
 
@@ -293,7 +337,7 @@ inside it, or a folder with one Unity project in its subfolders two levels down 
 }
 ```
 
-The hook is specific to Claude Code. In other clients, ask the agent to call `get_diagnostics` with
+The plugins supply hooks for Codex and Claude Code. In other clients, ask the agent to call `get_diagnostics` with
 `includeDependents: true` after editing a file.
 
 ## A quick tour

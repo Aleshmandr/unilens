@@ -32,10 +32,10 @@ folder, not to an editor.
 ## Processes
 
 ```
- Claude Code / any MCP client                Claude Code hook (after Edit/Write)
+ Codex / Claude Code / other MCP clients     Codex / Claude Code PostToolUse hook
         │ stdio                                        │ stdin JSON
         ▼                                              ▼
- unilens mcp  (thin proxy)                  unilens hook claude-post-tool-use
+ unilens mcp  (thin proxy)                  unilens hook <client>-post-tool-use
         │ local socket                                 │ local socket (MCP client)
         └──────────────────────┬───────────────────────┘
                                ▼
@@ -516,6 +516,34 @@ published and verified on GitHub before `master` names the version ([development
 `scripts/test-launcher.sh` tests the launcher's paths against fake releases, and `scripts/test-launcher.ps1` those of
 the Windows launcher.
 
+### Codex plugin
+
+`.agents/plugins/marketplace.json` offers one entry per system shell. Install `unilens` from `plugin/`
+on macOS and Linux, or `unilens-windows` from `plugin-windows/` on native Windows. Both expose the same
+MCP server named `unilens`. Their `.codex-plugin/plugin.json` files select the entries under `codex/`.
+This leaves Claude Code's default entry points intact. Each client has a separate download cache. Sessions
+with the same project and Unilens state root share the daemon.
+
+The MCP proxy needs the chat's working directory for project discovery. In CLI 0.159.0 a portable
+plugin-relative command starts in the plugin cache. The Codex compatibility manifest preserves the chat
+directory for a system command but has one command per server and no hook-style `PLUGIN_ROOT` expansion.
+The macOS/Linux command uses `/bin/sh` to exec the launcher. Windows PowerShell starts the native launcher
+with inherited standard handles so PowerShell's text pipeline never sees the protocol. Both resolve the
+launcher from an absolute `$CODEX_HOME/plugins/cache/unilens/<entry>/<version>/` (default home `~/.codex`).
+The cache layout is a Codex dependency. Check it with the real CLI after a change.
+
+Both launchers use the same release archives as Claude Code. The Codex commands clear inherited Claude
+data paths, and set `UNILENS_USE_RELEASE=1` because older local installs lack the patch hook. An explicit
+`UNILENS_BIN` still takes precedence. The launcher can wait about 38 seconds of the 60-second MCP startup
+budget for an initial download. Codex sessions use the project found at startup.
+
+After review and trust, Codex sends a `PostToolUse` event for `apply_patch` to
+`unilens hook codex-post-tool-use`. The C# handler reads `tool_input.command`, resolves added and
+updated C# paths against the event's `cwd`, follows moves and drops deletions. It requests diagnostics
+once per Unity project, including dependents. Both hook commands share the daemon client, 8-second
+budget and 8,000-character context limit. Neither starts a daemon or a download.
+Shell edits, deletions and incomplete checks need an explicit `get_diagnostics` call as described in the skill.
+
 ### Other commands
 
 - `unilens status`: the daemons in `instances/`, each pinged over its socket (pid, version, state, uptime). A
@@ -974,8 +1002,12 @@ src/Unilens.Launcher/      the Windows launcher (.NET Framework 4.8), built into
 tests/Unilens.Core.Tests/  tests on small Unity-like fixture projects (Fixtures/, Infrastructure/FixtureProject),
                            Integration/ for services composed as the daemon composes them, and Daemon/ and Proxy/
                            for the daemon client and the stdio proxy against fake daemon sockets
-plugin/                    Claude Code plugin (launchers, MCP server, hook, skill) for distribution
-.claude-plugin/            the marketplace that lists the plugin
+plugin/                    shared launchers and Claude Code entry points
+plugin/.codex-plugin/      Codex manifest selecting the entry points under plugin/codex/
+plugin/codex/              Codex MCP adapter, patch hook and skill
+plugin-windows/            native Windows Codex entry and a copy of the shared launcher, metadata and skill
+.agents/plugins/           Codex marketplace
+.claude-plugin/            Claude Code marketplace
 .github/workflows/         ci.yml: tests, launcher tests, package and install, shellcheck on every push, on macOS,
                            Linux and Windows; release.yml: a vX.Y.Z tag builds, publishes and verifies the release
                            archives
@@ -990,6 +1022,7 @@ scripts/check-release.sh   versions, repository, tag and CHANGELOG section of a 
 scripts/test-launcher.sh   the sh launcher against fake releases served from 127.0.0.1
 scripts/test-launcher.ps1  the Windows launcher against fake releases served from 127.0.0.1 and file://
 scripts/check-launcher-exe.ps1  rebuilds the Windows launcher and compares it with plugin/bin/unilens.exe
+scripts/test-codex.cs      tests the Codex plugin against a local release
 THIRD-PARTY-NOTICES.md     licenses of the components in a release archive
 docs/                      this documentation
 ```

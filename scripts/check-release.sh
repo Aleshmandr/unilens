@@ -6,9 +6,8 @@
 #   scripts/check-release.sh [v1.2.3] --notes FILE   also writes the release notes: that section, or [Unreleased]
 #                                                    without a tag (a dry run), and how to install and verify
 #
-# <Version> in Directory.Build.props and version in plugin/.claude-plugin/plugin.json must be the same X.Y.Z (no
-# pre-release suffix: the daemon orders suffixes as plain text). plugin.json's repository is where the launcher
-# downloads releases from; in GitHub Actions it must be the repository the workflow runs in.
+# The server, plugin manifests and Codex MCP cache paths must agree on X.Y.Z. The shared launchers
+# read the release repository from the Claude manifest. On GitHub it must match the workflow's repository.
 #
 # On success it prints version=X.Y.Z on standard output, for $GITHUB_OUTPUT. Each problem is one ::error:: line on
 # standard error, and the exit code is then 1.
@@ -30,7 +29,7 @@ error() {
 }
 
 json_string() {
-    sed -n 's/^[[:space:]]*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$repo/plugin/.claude-plugin/plugin.json" |
+    sed -n 's/^[[:space:]]*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$2" |
         head -n 1
 }
 
@@ -65,15 +64,32 @@ while [ $# -gt 0 ]; do
 done
 
 version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$repo/Directory.Build.props" | head -n 1)
-plugin_version=$(json_string version)
-repository=$(json_string repository)
+claude=$repo/plugin/.claude-plugin/plugin.json
+repository=$(json_string repository "$claude")
 
 if ! printf '%s\n' "$version" | grep -E -q '^[0-9]+\.[0-9]+\.[0-9]+$'; then
     error "<Version> in Directory.Build.props is '$version'; a release version is X.Y.Z without a suffix"
 fi
-if [ "$plugin_version" != "$version" ]; then
-    error "version in plugin/.claude-plugin/plugin.json is '$plugin_version', but <Version> in Directory.Build.props is '$version'"
-fi
+for manifest in "$claude" "$repo/plugin/.codex-plugin/plugin.json" "$repo/plugin-windows/.codex-plugin/plugin.json"; do
+    plugin_version=$(json_string version "$manifest")
+    if [ "$plugin_version" != "$version" ]; then
+        error "version in ${manifest#"$repo"/} is '$plugin_version', but <Version> in Directory.Build.props is '$version'"
+    fi
+    if [ "$(json_string repository "$manifest")" != "$repository" ]; then
+        error "repository in ${manifest#"$repo"/} must be '$repository'"
+    fi
+done
+for plugin in plugin plugin-windows; do
+    if [ "$(json_string UNILENS_PLUGIN_VERSION "$repo/$plugin/codex/mcp.json")" != "$version" ]; then
+        error "UNILENS_PLUGIN_VERSION in $plugin/codex/mcp.json must be '$version'"
+    fi
+done
+# The two Codex entries are installed independently. Git stores identical files only once.
+for path in bin/unilens.exe .claude-plugin/plugin.json codex/skills/unilens/SKILL.md; do
+    if ! cmp -s "$repo/plugin/$path" "$repo/plugin-windows/$path"; then
+        error "copy plugin/$path to plugin-windows/$path"
+    fi
+done
 if ! printf '%s\n' "$repository" | grep -E -q '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
     error "repository in plugin/.claude-plugin/plugin.json is '$repository', not https://github.com/OWNER/NAME"
 elif [ -n "${GITHUB_REPOSITORY:-}" ] && [ "$(lower "$repository")" != "$(lower "https://github.com/$GITHUB_REPOSITORY")" ]; then
@@ -115,14 +131,28 @@ if [ -n "$notes" ]; then
 
 ---
 
-Install the Claude Code plugin; it downloads the build for your platform on first use:
+Both plugins download the build for your platform on first use.
+
+### Codex
+
+Add the marketplace with \`codex plugin marketplace add $slug\`, then install one entry.
+
+- macOS, Linux or WSL — \`codex plugin add unilens@unilens\`
+- Native Windows — \`codex plugin add unilens-windows@unilens\`
+
+Review and trust the Unilens hook in \`/hooks\` in the CLI or Settings → Hooks in the app.
+Start a new local chat in the Unity project and ask Unilens for \`workspace_status\`.
+
+### Claude Code
 
 \`\`\`sh
 claude plugin marketplace add $slug
 claude plugin install unilens@unilens --scope user
 \`\`\`
 
-The Windows builds are not signed: Windows does not run them while Smart App Control is on.
+### Downloads
+
+The Windows builds are unsigned. Windows blocks them while Smart App Control is on.
 
 Check that an archive is the one this release published: \`unilens-$version-<platform>.tar.gz\` for macOS and Linux,
 \`unilens-$version-<platform>.zip\` for Windows (\`win-x64\` or \`win-arm64\`):

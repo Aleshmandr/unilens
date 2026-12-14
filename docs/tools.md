@@ -348,9 +348,10 @@ With `includeDependents`, it also checks the files that use what the file declar
   did not reach within its budget are checked first by the next call.
 - The first check of a file, with no earlier text to compare, checks every declaration within the budget.
 
-The [Claude Code hook](../README.md#diagnostics-after-every-edit) calls this tool after every Edit or Write. A
-clean, complete answer starts with `No diagnostics`; one whose dependents check did not finish starts with the
-file name, so the hook shows it.
+The [Claude Code hook](../README.md#claude-code-plugin) calls this tool after Edit, Write or MultiEdit.
+The [Codex hook](../README.md#codex) calls it for each C# file added, updated or moved by `apply_patch`
+within the hook's budget. A clean, complete answer starts with `No diagnostics`. An incomplete check
+starts with the file name so the hook shows it.
 
 | Parameter | Type | Default | Meaning |
 |---|---|---|---|

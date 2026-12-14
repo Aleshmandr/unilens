@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "^apply_patch$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "set \"CLAUDE_PLUGIN_DATA=\" && set \"UNILENS_USE_RELEASE=1\" && \"%PLUGIN_ROOT%\\bin\\unilens.exe\" hook codex-post-tool-use",
+            "timeout": 12
+          }
+        ]
+      }
+    ]
+  }
+}

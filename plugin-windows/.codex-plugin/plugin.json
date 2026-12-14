@@ -1,0 +1,25 @@
+{
+  "name": "unilens-windows",
+  "version": "0.2.0",
+  "description": "Unilens for Windows. Roslyn code intelligence for Unity with C# diagnostics after edits, asset references and refactoring.",
+  "author": { "name": "Unilens contributors" },
+  "homepage": "https://github.com/Aleshmandr/unilens",
+  "repository": "https://github.com/Aleshmandr/unilens",
+  "license": "MIT",
+  "keywords": ["unity", "csharp", "roslyn", "mcp", "refactoring", "diagnostics"],
+  "skills": "./codex/skills/",
+  "mcpServers": "./codex/mcp.json",
+  "hooks": "./codex/hooks.json",
+  "interface": {
+    "displayName": "Unilens (Windows)",
+    "shortDescription": "Unity C# tools for Windows",
+    "longDescription": "Find C# declarations, references and callers. Check compiler diagnostics after edits, inspect serialized fields in scenes and prefabs, and preview Unity-aware renames and deletions. Review and trust the edit hook in Codex to enable automatic diagnostics.",
+    "developerName": "Unilens contributors",
+    "category": "Developer Tools",
+    "capabilities": ["Read", "Write"],
+    "defaultPrompt": [
+      "Use Unilens to check the loaded Unity project and its compiler diagnostics.",
+      "Use Unilens to find which scenes and prefabs reference a script."
+    ]
+  }
+}

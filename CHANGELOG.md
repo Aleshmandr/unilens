@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
+### Added
+
+- Codex plugin for local chats in the app and CLI. It downloads the same verified platform build as Claude Code,
+  includes a Unity skill and reports C# diagnostics after `apply_patch` edits once the hook is trusted. The
+  macOS/Linux and native Windows entries use system launchers. No JavaScript runtime or .NET install is needed.
+
 ### Security
 
 - Updated the server's System.Text.Json dependency to 11.0.1 (GHSA-jhxf-6qff-p2jg and GHSA-mr7c-36pq-2g89).

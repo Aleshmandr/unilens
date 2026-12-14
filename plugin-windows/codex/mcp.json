@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "unilens": {
+      "command": "powershell.exe",
+      "args": [
+        "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+        "$ErrorActionPreference = 'Stop'; $env:CLAUDE_PLUGIN_DATA = $null; $env:CLAUDE_PROJECT_DIR = $null; $base = $env:CODEX_HOME; if (!$base) { $base = Join-Path $env:USERPROFILE '.codex' }; if ($base -notmatch '^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)') { throw 'Unilens requires an absolute CODEX_HOME' }; $exe = Join-Path $base ('plugins/cache/unilens/unilens-windows/' + $env:UNILENS_PLUGIN_VERSION + '/bin/unilens.exe'); $start = New-Object System.Diagnostics.ProcessStartInfo; $start.FileName = $exe; $start.Arguments = 'mcp'; $start.UseShellExecute = $false; $child = [Diagnostics.Process]::Start($start); $child.WaitForExit(); exit $child.ExitCode"
+      ],
+      "env": {
+        "UNILENS_PLUGIN_VERSION": "0.2.0",
+        "UNILENS_USE_RELEASE": "1",
+        "MCP_TIMEOUT": "60000"
+      },
+      "env_vars": [
+        "CODEX_HOME", "USERPROFILE", "UNILENS_HOME", "UNILENS_BIN",
+        "UNILENS_DOWNLOAD", "UNILENS_RID", "UNILENS_RELEASE_URL"
+      ],
+      "startup_timeout_sec": 60,
+      "tool_timeout_sec": 180
+    }
+  }
+}

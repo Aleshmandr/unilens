@@ -173,8 +173,7 @@ internal static class CallCommand
 }
 
 /// <summary>
-/// <c>unilens hook claude-post-tool-use</c>: after Edit or Write of a <c>.cs</c> file in a Unity project with a running
-/// daemon, reports the file's diagnostics (and those of its dependents) to Claude Code as additional context. Never
+/// Reports edited C# files' diagnostics and dependent errors as PostToolUse context for Claude Code or Codex. Never
 /// starts a daemon, never fails the tool call, and prints nothing when there is nothing to say.
 /// </summary>
 internal static class HookCommand
@@ -185,13 +184,13 @@ internal static class HookCommand
     /// <summary>Claude Code truncates longer context; stay well under its 10,000 characters.</summary>
     private const int MaxContextLength = 8000;
 
-    public static async Task<int> RunAsync(CancellationToken cancellationToken)
+    public static async Task<int> RunAsync(bool codex, CancellationToken cancellationToken)
     {
         try
         {
             using CancellationTokenSource budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             budget.CancelAfter(Budget);
-            string? context = await GetContextAsync(budget.Token).ConfigureAwait(false);
+            string? context = await GetContextAsync(codex, budget.Token).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(context))
             {
                 string json = JsonSerializer.Serialize(new Dictionary<string, object>
@@ -224,31 +223,57 @@ internal static class HookCommand
         return await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task<string?> GetContextAsync(CancellationToken cancellationToken)
+    private static async Task<string?> GetContextAsync(bool codex, CancellationToken cancellationToken)
     {
         string input = await ReadInputAsync(Console.OpenStandardInput(), cancellationToken).ConfigureAwait(false);
         using JsonDocument document = JsonDocument.Parse(input);
-        if (!document.RootElement.TryGetProperty("tool_input", out JsonElement toolInput)
-            || !toolInput.TryGetProperty("file_path", out JsonElement filePathElement)
-            || filePathElement.GetString() is not { } filePath
-            || !filePath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        string? workingDirectory = document.RootElement.TryGetProperty("cwd", out JsonElement cwd) && cwd.ValueKind == JsonValueKind.String
-            ? cwd.GetString()
+        JsonElement message = document.RootElement;
+        string? cwd = message.TryGetProperty("cwd", out JsonElement directory) && directory.ValueKind == JsonValueKind.String
+            ? directory.GetString()
             : null;
-        filePath = ResolveEditedFile(filePath, workingDirectory);
-        string? root = ProjectRootLocator.Find(filePath);
-        if (root is null)
+        IReadOnlyCollection<string> files;
+        if (codex)
+        {
+            files = CodexPatch.EditedFiles(message);
+        }
+        else if (message.TryGetProperty("tool_input", out JsonElement toolInput)
+            && toolInput.TryGetProperty("file_path", out JsonElement path)
+            && path.GetString() is { } file && file.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+        {
+            files = [file];
+        }
+        else
         {
             return null;
         }
 
+        // A patch may span multiple Unity projects. Share one diagnostics call and one dependent check per project.
+        StringComparer comparer = StringComparer.FromComparison(PathUtilities.Comparison);
+        IEnumerable<string> paths = files.Select(file => ResolveEditedFile(file, cwd)).Distinct(comparer);
+        List<string> reports = [];
+        foreach (IGrouping<string?, string> group in paths.GroupBy(ProjectRootLocator.Find, comparer))
+        {
+            if (group.Key is { } root
+                && await DiagnosticsAsync(root, group, cancellationToken).ConfigureAwait(false) is { } text)
+            {
+                reports.Add(text);
+            }
+        }
+
+        if (reports.Count == 0)
+        {
+            return null;
+        }
+
+        string context = "Unilens diagnostics after this edit:\n" + string.Join('\n', reports);
+        const string suffix = "\n… (cut; call get_diagnostics for the rest)";
+        return context.Length <= MaxContextLength ? context : context[..(MaxContextLength - suffix.Length)] + suffix;
+    }
+
+    private static async Task<string?> DiagnosticsAsync(string root, IEnumerable<string> files, CancellationToken cancellationToken)
+    {
         // The daemon knows the project under its real path (links resolved); links inside the project stay as they are.
         DaemonClient client = new(DaemonIdentity.Create(root), InstancePaths.Default);
-        filePath = Path.Combine(client.Identity.ProjectRoot, Path.GetRelativePath(root, filePath));
         if (client.ReadInstance() is null)
         {
             return null;
@@ -261,11 +286,12 @@ internal static class HookCommand
         }
 
         await using McpClient mcp = await DaemonMcp.ConnectAsync(stream, cancellationToken).ConfigureAwait(false);
+        string[] paths = [.. files.Select(file => Path.Combine(client.Identity.ProjectRoot, Path.GetRelativePath(root, file)))];
         CallToolResult result = await mcp.CallToolAsync(
             "get_diagnostics",
             new Dictionary<string, object?>
             {
-                ["file"] = filePath,
+                [paths.Length == 1 ? "file" : "files"] = paths.Length == 1 ? paths[0] : paths,
                 ["includeDependents"] = true,
                 ["minSeverity"] = "warning",
                 ["timeBudgetMs"] = 5000,
@@ -286,8 +312,7 @@ internal static class HookCommand
             return null;
         }
 
-        string context = "Unilens diagnostics after this edit:\n" + text;
-        return context.Length <= MaxContextLength ? context : context[..MaxContextLength] + "\n… (cut; call get_diagnostics for the rest)";
+        return text;
     }
 
     /// <summary>

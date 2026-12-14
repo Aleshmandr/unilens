@@ -25,11 +25,15 @@ newer runtimes. Warnings are errors. Package versions live only in `Directory.Pa
   `plugin/bin/unilens.exe`.
 - `tests/Unilens.Core.Tests`: tests against small Unity-like fixture projects under `Fixtures/`, plus tests of the
   executable's daemon client and stdio proxy against fake daemon sockets.
-- `docs/`: user and design documentation. `plugin/`: the Claude Code plugin, listed by the marketplace
+- `docs/`: user and design documentation. `plugin/`: shared launchers and the Claude Code plugin, listed by
   `.claude-plugin/marketplace.json`; check both with `claude plugin validate`. Its launcher `plugin/bin/unilens` is
   POSIX `sh` with mode 100755; test a change with `scripts/test-launcher.sh /bin/sh` and
   `scripts/test-launcher.sh /bin/dash`. After a change of `src/Unilens.Launcher`, run
   `scripts\check-launcher-exe.ps1 -Update` and `scripts\test-launcher.ps1`, and commit `plugin/bin/unilens.exe`.
+- `.agents/plugins/marketplace.json` lists `plugin/` for macOS/Linux Codex and `plugin-windows/` for native
+  Windows Codex. Copy the shared `bin/unilens.exe`, `.claude-plugin/plugin.json` and `codex/skills/unilens/SKILL.md`
+  from the first to the second after changing them. After packaging, run
+  `dotnet run --file scripts/test-codex.cs -- <native-rid>` to test the installed plugin and C# patch hook.
 - `scripts/install.sh`: the self-contained install. `scripts/package.sh`: the release archive of one platform,
   installed through the launcher by `scripts/check-install.sh`. `scripts/check-release.sh`: versions, repository, tag
   and changelog of a release. `install.ps1`, `package.ps1`, `check-install.ps1`, `test-launcher.ps1` and
@@ -37,7 +41,8 @@ newer runtimes. Warnings are errors. Package versions live only in `Directory.Pa
 - `.github/workflows/`: `ci.yml` (tests, launcher tests, package and install on macOS, Linux and Windows,
   shellcheck) on every push; `release.yml` (build, publish and verify the release archives) on a `vX.Y.Z` tag.
 
-`version` in `plugin/.claude-plugin/plugin.json` equals `<Version>` in `Directory.Build.props`. Releases follow
+All plugin manifests and `UNILENS_PLUGIN_VERSION` in both Codex MCP entries match `<Version>` in
+`Directory.Build.props`. Check with `scripts/check-release.sh`. Releases follow
 [docs/development.md](docs/development.md#making-a-release): the tag first, `master` after a green Release run.
 
 A feature is a folder `src/Unilens.Core/Features/<Feature>/` plus `src/Unilens/Tools/<Feature>Tools.cs`. Its

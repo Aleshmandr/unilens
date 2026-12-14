@@ -249,6 +249,10 @@ try {
         $env:UNILENS_RID = $savedRid
     }
     if ($checked -ne 0) { exit $checked }
+    if ($Rid -eq $hostRid) {
+        & dotnet run --file scripts/test-codex.cs -- $Rid
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
 } finally {
     Pop-Location
     for ($attempt = 1; $attempt -le 5 -and (Test-Path -LiteralPath $work); $attempt++) {

@@ -134,3 +134,6 @@ mkdir -p "$work/release/v$version"
 cp "$archive" "$work/release/v$version/"
 (cd "$work/release/v$version" && sha256 "$name.tar.gz" > SHA256SUMS)
 UNILENS_RID=$rid "$repo/scripts/check-install.sh" "file://$work/release"
+if [ "$rid" = "$host" ]; then
+    (cd "$repo" && dotnet run --file scripts/test-codex.cs -- "$rid")
+fi

@@ -118,6 +118,43 @@ claude mcp add --transport stdio unilens-dev --env UNILENS_HOME=/tmp/unilens-dev
   -- /path/to/Unilens/src/Unilens/bin/Debug/net10.0/unilens mcp
 ```
 
+## The Codex plugin
+
+The [Codex plugin](architecture.md#codex-plugin) uses the system shell and the shared C# executable.
+`dotnet test Unilens.slnx` includes the patch parser tests. Packaging for the host also checks the native
+marketplace entry against the archive in `dist/`. On Apple silicon, the second command reruns just that check.
+
+```sh
+scripts/package.sh osx-arm64
+dotnet run --file scripts/test-codex.cs -- osx-arm64
+```
+
+On Windows x64 use `scripts\package.ps1 -Rid win-x64` and `dotnet run --file scripts/test-codex.cs -- win-x64`.
+The integration test creates a local release, an isolated profile and a copy of NavigationProject. It checks
+a cold hook, the actual MCP command, the downloaded checksum, two C# errors in one patch, and a clean edit.
+It does not require Codex credentials.
+
+To check the client's own installation and hook protocol, start a separate shell in the repository root.
+Use a temporary profile and an absolute path for `CODEX_HOME`. These commands exercise the published
+release named by this checkout.
+
+```sh
+export CODEX_HOME="$(mktemp -d)"
+export UNILENS_HOME="$CODEX_HOME/state" UNILENS_USE_RELEASE=1
+unset UNILENS_BIN
+codex plugin marketplace add "$PWD"
+codex plugin add unilens@unilens
+cd /path/to/disposable/UnityProject
+codex
+```
+
+Review the installed Unilens command in `/hooks` and trust it for this test. Check `workspace_status` and
+`find_symbol`. Ask Codex to use `apply_patch` to remove a semicolon in a method body, check for CS1002 in
+the hook response, then restore it. A clean patch should be silent. The app has the same review in
+**Settings → Hooks**. Codex copies even a local plugin, so repeat `codex plugin add unilens@unilens`
+after editing its files and open a new chat. Use `codex plugin add unilens-windows@unilens` on Windows.
+Use `UNILENS_BIN` for an unpublished local executable.
+
 ## The Claude Code plugin
 
 `plugin/` is the plugin and `.claude-plugin/marketplace.json` the marketplace that lists it. Check both after every
@@ -130,6 +167,8 @@ claude plugin validate . --strict
 
 The validator checks the manifests, the skill's front matter, `hooks/hooks.json` and `.mcp.json`, but accepts unknown
 keys inside hook and server entries, so read a change to those against the Claude Code documentation.
+Claude Code 2.1.339 warns about `bin/` for publication to claude.ai. This makes the strict plugin check fail
+on the existing launchers. Compare its output against the base branch and also run `claude plugin validate ./plugin`.
 
 Try the plugin in a Claude Code configuration of its own, so that neither your settings nor your installed plugins
 change. `CLAUDE_CONFIG_DIR` points Claude Code at another folder for everything it stores; a new folder needs
@@ -307,10 +346,10 @@ The version is `<Version>` in `Directory.Build.props`. A client stops a running 
 than its own and starts its own, so bump the version with every release. Record user-visible changes in
 `CHANGELOG.md` under `Unreleased`, and move them under a version heading when releasing.
 
-The Claude Code plugin in `plugin/` has its own version in `plugin/.claude-plugin/plugin.json`; keep it equal to
-the Unilens version and bump both together. A marketplace added from a local folder loads the plugin in place, but
-one served from git loads a copy that Claude Code replaces only when this version changes. The plugin's launcher
-downloads the release of that version from `repository` in the same file: `<repository>/releases/download/v<version>/`.
+Keep every manifest version and `UNILENS_PLUGIN_VERSION` in both Codex MCP configurations equal to the
+server version. Codex uses this value to find its installed copy. Claude Code loads a local plugin in place
+and replaces a Git marketplace copy when its version changes. Both launchers use the Claude manifest's
+`repository` and `version` to download from `<repository>/releases/download/v<version>/`.
 
 Versions are `X.Y.Z` without a pre-release suffix: the daemon compares suffixes as plain text (`BuildInfo.Compare`),
 so `beta.10` would sort before `beta.9`. `scripts/check-release.sh` refuses them.
@@ -346,9 +385,9 @@ and a socket path may have at most 104 bytes.
 
 `scripts/check-release.sh [vX.Y.Z] [--notes FILE]` checks that a release can be made from this commit:
 
-- `<Version>` is `X.Y.Z` and equals `version` in `plugin.json`;
-- `repository` in `plugin.json` is `https://github.com/OWNER/NAME`, and in GitHub Actions the repository the workflow
-  runs in (so the CI of a fork fails until its `plugin.json` names the fork);
+- `<Version>` is `X.Y.Z` and matches all plugin manifests and both Codex MCP cache versions;
+- every manifest gives the same GitHub repository and it matches the workflow repository on GitHub Actions;
+- both plugin folders carry identical copies of the Windows launcher, its Claude manifest and the Codex skill;
 - with a tag, also: the tag is `v<Version>`, `CHANGELOG.md` has a section `## [X.Y.Z] - YYYY-MM-DD` that is not
   empty, and `HEAD` contains `origin/master` when that ref exists, so that `master` can later fast-forward to the tag;
 - `--notes FILE` writes the release notes: that section, or `[Unreleased]` without a tag, and how to install the
@@ -389,6 +428,9 @@ fix, and that `unilens stop --all` leaves no process. `UNILENS_RID` selects the 
 `TMP` must lie outside `AppData` (see [Windows](#windows)).
 
 ### Workflows
+
+CI and Release both run the native Codex check through `scripts/package.sh` or `scripts/package.ps1` on every build runner.
+Each platform produces one archive for both clients.
 
 - `.github/workflows/ci.yml` runs on every push to a branch and on pull requests. On `macos-26` (Apple silicon) and
   `ubuntu-24.04` (x64): `check-release.sh`, the launcher tests (`/bin/sh` and `/bin/dash` on macOS, `/bin/sh`, which is
@@ -440,9 +482,11 @@ When `global.json` moves to a new major version, change `dotnet-version` in `ci.
 ### Making a release
 
 The tag goes to GitHub first, and `master` follows only after the Release run is green. Users get a version from
-`plugin.json` on `master`, so `master` never names a version that cannot be downloaded. Work happens on `master`.
+`plugin.json` on `master`, so `master` never names a version that cannot be downloaded.
 
-1. Set `<Version>` in `Directory.Build.props` and `version` in `plugin/.claude-plugin/plugin.json` to X.Y.Z. In
+1. Set `<Version>` in `Directory.Build.props` to X.Y.Z. In both `plugin/` and `plugin-windows/`, set
+   `version` in `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json` and `UNILENS_PLUGIN_VERSION`
+   in `codex/mcp.json` to the same value. In
    `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and put an empty `## [Unreleased]` above
    it. Commit as "Unilens X.Y.Z".
 2. Check locally: `scripts/check-release.sh vX.Y.Z && scripts/package.sh`. On an Apple silicon Mac with Rosetta,
@@ -503,8 +547,13 @@ src/Unilens/               the `unilens` executable
   Tools/                   MCP tool adapters, one class per feature
 src/Unilens.Launcher/      the Windows launcher (net48), built into the committed plugin/bin/unilens.exe
 tests/Unilens.Core.Tests/  tests: Features/<Feature>/, Integration/, Fixtures/, Infrastructure/FixtureProject
-plugin/                    the Claude Code plugin: launchers (bin/unilens, bin/unilens.exe), MCP server, hook, skill
-.claude-plugin/            the marketplace that lists the plugin
+plugin/                    shared launchers and Claude Code entry points
+plugin/.codex-plugin/      Codex plugin manifest
+plugin/codex/              Codex MCP adapter, patch hook and skill
+plugin-windows/            native Windows Codex entry and the shared launcher, metadata and skill
+.agents/plugins/           Codex marketplace
+.claude-plugin/            Claude Code marketplace
+scripts/test-codex.cs      Codex plugin tests and local archive check
 .github/workflows/         ci.yml (every push) and release.yml (a vX.Y.Z tag)
 scripts/install.sh         self-contained build and install
 scripts/install.ps1        the same on Windows
